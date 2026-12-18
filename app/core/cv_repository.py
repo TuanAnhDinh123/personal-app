@@ -2,7 +2,7 @@
 
 Gói toàn bộ thao tác SQLite ở một chỗ để giao diện chỉ việc gọi hàm. Cấu trúc
 bảng định nghĩa trong `app/core/cv_schema.py` (file thiết kế DB); mô tả đầy đủ
-trong `docs/db_design.md`.
+trong `docs/technical/db_design.md`.
 
 File .db mặc định:
     %APPDATA%\\PersonalToolbox\\candidates.sqlite   (Windows)

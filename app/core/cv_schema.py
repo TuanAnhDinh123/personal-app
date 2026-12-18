@@ -1,7 +1,7 @@
 """THIẾT KẾ CƠ SỞ DỮ LIỆU — Tuyển dụng & Nhân sự (SQLite).
 
 ⭐ ĐÂY LÀ FILE ĐỂ THIẾT KẾ / CHỈNH SỬA CẤU TRÚC DB ⭐
-Tài liệu mô tả đầy đủ: `docs/db_design.md`.
+Tài liệu mô tả đầy đủ: `docs/technical/db_design.md`.
 
 Toàn bộ bảng, cột nằm trong hằng `SCHEMA_SQL` bên dưới.
 

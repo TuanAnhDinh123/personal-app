@@ -1,0 +1,53 @@
+# Lưu ý kỹ thuật
+
+## Tóm tắt
+
+Những chỗ dễ làm sai khi sửa code, kèm lý do. Đọc mục liên quan trước khi đụng vào module tương ứng.
+
+## Điền trường merge của file Word
+
+[docx_merge.py](../../app/core/docx_merge.py) — dùng cho [quyết định thôi việc](../business/resignation_decision.md).
+
+- Trường trong file mẫu là **FIELD của Word**, không phải chữ `<<tên>>`. Trong XML mỗi trường là chuỗi run `begin → instrText → separate → kết quả → end`; tìm-thay theo chuỗi ký tự không chạm được. Mỗi trường được thay bằng **một run** mượn định dạng của run kết quả cũ, nên file ra là văn bản tĩnh (`Fields.Count = 0`).
+- **Gỡ liên kết nguồn dữ liệu** (`w:mailMerge` trong `settings.xml` + quan hệ `mailMergeSource`); để lại thì mỗi lần mở Word hỏi chạy câu lệnh SQL và đòi file Excel cũ.
+- **Giữ nguyên tiền tố namespace.** Thuộc tính như `mc:Ignorable="w14 wp14"` hay `<mc:Choice Requires="wps">` có *giá trị* là tiền tố. `ElementTree` bỏ khai báo "không ai dùng" và đổi tiền tố lạ thành `ns5` → Word báo hỏng file. Phải quét khai báo trên **cả phần XML**, không chỉ thẻ gốc (DrawingML khai `a`, `a14` ngay ở phần tử hình vẽ).
+- Định dạng ngày lấy từ khóa `\@ "dd/MM/yyyy"` trong chính file mẫu, nên app truyền `datetime.date`.
+- Trường có trong mẫu mà app không biết điền được liệt kê ở hộp tổng kết.
+
+## Bố cục file Personnel Data
+
+[employee_excel.py](../../app/core/employee_excel.py) — `COLUMNS` xếp **đúng thứ tự cột A → CD** của file và là nơi **duy nhất** khai bố cục. Từ đó sinh ra `header_map()` (nhận diện tiêu đề), `ignored_headers()`, `copy_layout()` (*Copy row*) và `table_columns()` (cột trên bảng). Thêm một cột vào file = thêm một dòng đúng vị trí.
+
+- *Copy row* là chỗ duy nhất bám **vị trí** cột; mọi lần đọc file đều so tiêu đề với `COLUMNS` (`layout_mismatches`) và cảnh báo kèm chữ cái cột.
+- Cột trùng tên (*Issued date*): lần xuất hiện thứ n lấy field thứ n.
+- Cột cũ đã bỏ vẫn khai với `in_layout=False` để file cũ còn nhập được.
+- Cột chỉ app có (ID, CC group, Status…) khai ở `APP_COLUMNS`, chèn bằng mốc `after`.
+- Cột tự tính (*Age, Length of service*…) tính bằng `cv_repository.EMPLOYEE_COMPUTED_SQL`, đúng công thức của file.
+
+## Đọc PDF scan bằng Gemini
+
+- PDF luôn được **chuyển từng trang thành PNG** trước khi gửi (150 dpi cho chữ ký, đơn dự tuyển). Gửi thẳng `application/pdf` thì một số model gán chữ ký **lệch lên dòng trên**; cùng model, gửi ảnh thì đọc đúng.
+- Không dùng Tesseract — xem [tech_stack.md](tech_stack.md#lựa-chọn-có-chủ-ý).
+- Gọi API tự thử lại khi gặp 429/5xx, chờ tăng dần (4 lần; riêng PDF → Text 3 lần).
+
+## Excel COM
+
+[payroll_split.py](../../app/core/payroll_split.py) · [quarter_bonus.py](../../app/core/quarter_bonus.py)
+
+- `DispatchEx` để có tiến trình Excel riêng; luôn `Quit()` trong `finally`.
+- Tính lại công thức ở chế độ *Manual* trong lúc sửa, bật lại *Automatic* một lần trước khi lưu.
+- Xóa nhiều cụm dòng bằng **một** lệnh `Union(...).EntireRow.Delete()`; xóa từng cụm chậm hơn hàng nghìn lần.
+- Dòng cuối lấy từ `UsedRange`, không dùng `End(xlUp)` (bỏ qua dòng ẩn).
+- `SaveAs` thẳng lên Google Drive / OneDrive / ổ mạng hay lỗi 1004 → lưu vào thư mục tạm ở `%LOCALAPPDATA%` rồi chép sang.
+
+## Xuất Excel bằng mẫu `{{placeholder}}`
+
+[excel_template.py](../../app/core/excel_template.py) — người dùng tự thiết kế file mẫu. Token thuộc `row_fields` đánh dấu **dòng mẫu**; N phần tử → chèn N−1 dòng, sao chép style và merge của dòng mẫu. Giữ được macro nếu mẫu là `.xlsm`.
+
+## Sheet *Candidates*
+
+[candidate_export.py](../../app/core/candidate_export.py) dựng sheet hoàn toàn bằng code, không đọc file mẫu (file mẫu cũ mang ~90 liên kết ngoài, mở mất ~9 s). Danh sách dropdown nằm ở sheet ẩn `_Lists`.
+
+## Hộp lưu file của Windows
+
+Hộp thoại lưu file chỉ hỏi được có/không khi trùng tên. Nơi cần ba lựa chọn (*Append / Overwrite / Cancel*) truyền `DontConfirmOverwrite` rồi tự hỏi bằng `dialogs.choose()`.

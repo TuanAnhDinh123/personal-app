@@ -1,0 +1,66 @@
+# Employees
+
+Danh sách nhân viên, bám sát file *Personnel Data* (file HC) của HR: tra cứu, nhập hàng loạt, chép dòng sang file Excel.
+
+**Vào từ:** *Human Resources → Employees*
+
+## 1. Nghiệp vụ & mục đích
+
+File *Personnel Data* là nguồn sự thật về nhân sự. App giữ một bản dữ liệu khớp với file đó để các tính năng khác dùng chung: người phỏng vấn, ghi danh khóa học, mail sinh nhật, quyết định thôi việc.
+
+## 2. Input
+
+| Đường vào | Dùng khi |
+|---|---|
+| ⋮ → *Bulk Import* | Nhập cả file *Personnel Data* (lần đầu, hoặc thêm người mới) |
+| [*Sync with Excel*](employee_excel_sync.md) | Đối chiếu và cập nhật theo file HC |
+| [*Import application form*](application_form.md) | Thêm nhân viên mới từ đơn dự tuyển |
+| ⋮ → *Add* | Thêm tay một người |
+
+## 3. Output
+
+- Bảng nhân viên (~90 cột), mặc định chỉ hiện người **đang làm việc**; tick *Only resigned employees* để xem người đã nghỉ.
+- Chuột phải → *Copy row*: một dòng 82 ô (cột A → CD) để dán thẳng vào file Excel khi thêm nhân viên mới.
+- Chuột phải → [*Enroll to course*](training_course.md) · [*Export resignation decision*](resignation_decision.md).
+
+## 4. Các bước
+
+**Bulk Import:**
+1. ⋮ → *Bulk Import* → chọn file.
+2. App kiểm tra toàn bộ giá trị; có ô sai thì liệt kê và dừng.
+3. Xác nhận số người sẽ nhập. Mã NV đã có thì chọn *Import the rest, skip duplicates* hoặc hủy.
+
+**Chọn cột hiển thị:** modal *Columns*, cột chia theo nhóm (*Identity, Personal info, Organization…*); lựa chọn được ghi nhớ.
+
+## 5. Quy tắc nghiệp vụ
+
+- **Bảng chỉ đọc:** không có form sửa, double-click không mở gì. Muốn sửa thì sửa file Excel rồi *Sync with Excel*; sửa trong app thì lượt đồng bộ sau sẽ đòi ghi đè lại.
+- **Trạng thái làm việc** suy ra từ *Termination date*: có ngày = đã nghỉ.
+- **Nhập theo tên cột, không theo thứ tự cột:** đổi chỗ cột hay thêm cột lạ không làm hỏng việc nhập. Tên cột được so sau khi bỏ khác biệt hoa/thường và khoảng trắng.
+- **Giá trị phải khớp danh mục** (so không phân biệt hoa/thường, lưu theo cách viết của danh mục):
+
+  | Cột Excel | Danh mục |
+  |---|---|
+  | Department (short) · New Cost center · IBC/DBC/WC · Job level | Departments · Cost centers · Employee types · Levels |
+  | Function (Common) · Qualification · Qualification (Việt Nam) · Issued Place | Functions · Code lists |
+  | Gender, Marital status… | Danh sách cố định trong app |
+
+  Danh mục *Code lists* đang rỗng thì bỏ qua kiểm tra cột tương ứng.
+- **Emergency Contact Name:** file gộp tên và SĐT trong một ô; lúc nhập app tách thành hai cột, *Copy row* thì ghép lại.
+- **Cột tự tính** (*Age, Age range, Year of service, Length of service*) không lưu, tính lại mỗi lần xem theo đúng công thức của file.
+- **Copy row** dán **giá trị** (kể cả cột mà file vốn dùng công thức); chỉ dán **công thức** cho cột phụ thuộc ngày hôm nay (*Figures*) hoặc app không có dữ liệu (*Count, Birthday*). *Department (short)* dán mã viết tắt.
+- Mỗi lần đọc file, app so dòng tiêu đề với bố cục chuẩn và cảnh báo kèm chữ cái cột nếu lệch, vì *Copy row* dán theo vị trí cột.
+
+## 6. Ngoại lệ
+
+| Tình huống | Xử lý |
+|---|---|
+| Ô không khớp danh mục / danh sách cố định | Chặn cả lượt nhập, liệt kê từng ô kèm số dòng Excel |
+| Mã NV đã tồn tại | Hỏi: bỏ qua các mã trùng và nhập phần còn lại, hoặc hủy |
+| Cột lạ trong file | Bỏ qua, báo tên cột |
+| Dòng không có họ tên, mã NV, mã global hay email | Bỏ qua |
+
+## 7. Liên quan
+
+- Code: [employee_db.py](../../app_qt/tools/employee_db.py) · [employee_excel.py](../../app/core/employee_excel.py) (bố cục file, khai **một chỗ duy nhất**)
+- Bảng: [`employees`](../technical/db_design.md#employees--nhân-viên)
