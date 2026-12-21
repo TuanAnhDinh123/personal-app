@@ -1,41 +1,43 @@
 """Trộn mail hàng loạt: Excel (danh sách) + Word (mẫu mail) → Outlook.
 
 Mỗi dòng Excel là một mail kèm một file PDF riêng. Các chỗ {Tên cột} trong file
-Word được thay bằng giá trị của dòng đó.
+Word được thay bằng giá trị của dòng đó. Chính Word chuyển file mẫu sang HTML, và
+Outlook hiển thị mail bằng cùng bộ máy với Word, nên mail giữ đúng định dạng.
 """
 import datetime
 import html
 import os
 import re
+import shutil
+import tempfile
 import unicodedata
+import urllib.parse
 import zipfile
 from typing import NamedTuple
-from xml.etree import ElementTree
 
 from app.core import outlook
 
 COL_EMAIL = "Email"
 COL_PATH = "Path"
 
-_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-
-# Thẻ chỉ bọc ngoài nội dung (link, content control, chữ thêm bằng Track
-# Changes…) → đi xuyên qua. Chữ đã xóa (w:del) không nằm ở đây nên bị bỏ.
-_WRAPPERS = {_W + t for t in ("sdt", "sdtContent", "hyperlink", "ins", "moveTo",
-                              "smartTag", "customXml", "fldSimple")}
-
-# Outlook không cho thẻ trong bảng kế thừa font từ ngoài nên đặt ở từng đoạn.
-_P_OPEN = '<p style="margin:0;font-family:Calibri,Arial,sans-serif;font-size:11pt">'
+_WD_FORMAT_FILTERED_HTML = 10
+_MSO_ENCODING_UTF8 = 65001
 
 # Word hay cắt "{Họ tên}" thành nhiều run nên giữa hai ngoặc có thể có thẻ HTML.
 _KEY_RE = re.compile(r"\{((?:<[^>]+>|[^<>{}])*)\}")
 _TAG_RE = re.compile(r"<[^>]+>")
+# Các đoạn cùng style không giãn cách nhau (vd bullet), trừ đoạn cuối nhóm.
+_TIGHT_RE = re.compile(r"(<p class=\w+CxSp(?:First|Middle))(?: style='([^']*)')?")
+_IMG_RE = re.compile(r'(<img\b[^>]*?\bsrc=")([^"]+)(")', re.IGNORECASE)
 _SUBJECT_RE = re.compile(r"\s*(?:subject|tiêu đề)\s*:", re.IGNORECASE)
 
 
 class Template(NamedTuple):
     subject: str    # đã escape HTML, còn nguyên {key}
-    html: str
+    head: str       # phần đầu trang HTML (CSS), không chứa key
+    body: str       # còn nguyên {key}
+    images: dict    # {cid: đường dẫn file ảnh}
+    folder: tempfile.TemporaryDirectory     # giữ thư mục ảnh tới khi gửi xong
 
 
 class Row(NamedTuple):
@@ -136,114 +138,91 @@ def check_rows(rows):
 
 
 # ---------------------------------------------------------------- Word → HTML
-def _items(node):
-    """Các phần tử con, đi xuyên qua thẻ bọc ngoài."""
-    for child in node:
-        if child.tag in _WRAPPERS:
-            yield from _items(child)
-        else:
-            yield child
-
-
-def _run_text(run):
-    """Chữ thuần của một run; xuống dòng là '\\n'."""
-    parts = []
-    for node in run:
-        if node.tag == _W + "t":
-            parts.append(node.text or "")
-        elif node.tag in (_W + "br", _W + "cr"):
-            parts.append("\n")
-        elif node.tag == _W + "tab":
-            parts.append("\t")
-        elif node.tag == _W + "noBreakHyphen":
-            parts.append("-")
-    return "".join(parts)
-
-
 def _escape(text):
-    """Escape HTML, giữ xuống dòng, tab và nhiều dấu cách liền nhau."""
-    text = html.escape(text, quote=False)
-    return (text.replace("\r\n", "\n").replace("\n", "<br>")
-                .replace("\t", "&nbsp;" * 4).replace("  ", " &nbsp;"))
+    """Escape HTML, giữ xuống dòng trong ô Excel."""
+    return html.escape(text, quote=False).replace("\r\n", "\n").replace("\n", "<br>")
 
 
-def _run_html(run):
-    text = _escape(_run_text(run))
-    if not text:
-        return ""
-    props = run.find(_W + "rPr")
-    if props is None:
-        return text
-
-    def val(tag):
-        """None = không có thẻ; "" = có thẻ mà không ghi giá trị (tức là bật)."""
-        node = props.find(_W + tag)
-        return None if node is None else node.get(_W + "val", "")
-
-    def on(tag):
-        return val(tag) not in (None, "0", "false", "off", "none")
-
-    style = []
-    if re.fullmatch(r"[0-9A-Fa-f]{6}", val("color") or ""):     # bỏ "auto"
-        style.append(f"color:#{val('color')}")
-    if (val("sz") or "").isdigit():
-        style.append(f"font-size:{int(val('sz')) / 2:g}pt")     # w:sz tính bằng nửa point
-    if style:
-        text = f'<span style="{";".join(style)}">{text}</span>'
-    for tag in ("u", "i", "b"):
-        if on(tag):
-            text = f"<{tag}>{text}</{tag}>"
-    return text
+def _take_subject(doc):
+    """Lấy tiêu đề mail từ đoạn "Subject:" rồi xóa đoạn đó khỏi tài liệu."""
+    for para in doc.Paragraphs:
+        # Word trả gạch nối không ngắt dòng dưới dạng ký tự \x1e.
+        text = _clean(para.Range.Text.replace("\x1e", "-"))
+        match = _SUBJECT_RE.match(text)
+        if match:
+            para.Range.Delete()
+            return text[match.end():].strip()
+    return ""
 
 
-def _runs(paragraph):
-    return [n for n in _items(paragraph) if n.tag == _W + "r"]
+def _export_html(source, folder):
+    """Nhờ Word xuất file mẫu ra HTML trong `folder` → (tiêu đề, đường dẫn HTML)."""
+    import pythoncom
+    from win32com.client import DispatchEx
 
+    # Làm trên bản sao: file gốc có thể đang mở, và đoạn "Subject:" sẽ bị xóa.
+    copy = os.path.join(folder, "mail.docx")
+    shutil.copyfile(source, copy)
+    target = os.path.join(folder, "mail.html")
 
-def _block_html(node):
-    """HTML của một đoạn hoặc một bảng; phần tử khác → chuỗi rỗng."""
-    if node.tag == _W + "p":
-        return f"{_P_OPEN}{''.join(map(_run_html, _runs(node))) or '&nbsp;'}</p>"
-    if node.tag != _W + "tbl":
-        return ""
-    out = ['<table border="1" cellspacing="0" cellpadding="5" '
-           'style="border-collapse:collapse">']
-    for tr in _items(node):
-        if tr.tag != _W + "tr":
-            continue
-        out.append("<tr>")
-        for tc in _items(tr):
-            if tc.tag != _W + "tc":
-                continue
-            span = tc.find(f"{_W}tcPr/{_W}gridSpan")
-            attr = "" if span is None else f' colspan="{span.get(_W + "val")}"'
-            out.append(f"<td{attr}>{''.join(map(_block_html, _items(tc)))}</td>")
-        out.append("</tr>")
-    out.append("</table>")
-    return "".join(out)
+    pythoncom.CoInitialize()
+    try:
+        word = DispatchEx("Word.Application")
+        try:
+            word.Visible = False
+            word.DisplayAlerts = 0
+            # Truyền sẵn mật khẩu để file có khóa báo lỗi ngay thay vì hiện hộp
+            # hỏi mật khẩu mà người dùng không thấy.
+            doc = word.Documents.Open(copy, ConfirmConversions=False, ReadOnly=False,
+                                      AddToRecentFiles=False, PasswordDocument="-")
+            doc.TrackRevisions = False
+            doc.AcceptAllRevisions()
+            if doc.Comments.Count:
+                doc.DeleteAllComments()
+            subject = _take_subject(doc)
+            doc.WebOptions.Encoding = _MSO_ENCODING_UTF8
+            doc.WebOptions.AllowPNG = True
+            doc.SaveAs2(target, _WD_FORMAT_FILTERED_HTML)
+            doc.Close(0)
+        finally:
+            word.Quit(0)
+    finally:
+        pythoncom.CoUninitialize()
+    return subject, target
 
 
 def read_template(path):
     """Đọc file .docx → Template. Thiếu dòng tiêu đề mail thì ném ValueError."""
-    try:
-        with zipfile.ZipFile(path) as zf:
-            root = ElementTree.fromstring(zf.read("word/document.xml"))
-    except (zipfile.BadZipFile, KeyError):
-        raise ValueError("The Word template isn't a valid .docx file.") from None
-
-    subject, blocks = None, []
-    for node in _items(root.find(_W + "body")):
-        if subject is None and node.tag == _W + "p":
-            text = _clean("".join(map(_run_text, _runs(node))))
-            match = _SUBJECT_RE.match(text)
-            if match:
-                subject = html.escape(text[match.end():].strip(), quote=False)
-                continue
-        blocks.append(_block_html(node))
+    if not zipfile.is_zipfile(path):
+        raise ValueError("The Word template isn't a valid .docx file.")
+    folder = tempfile.TemporaryDirectory(prefix="mail_merge_", ignore_cleanup_errors=True)
+    subject, target = _export_html(path, folder.name)
     if not subject:
         raise ValueError('The Word template needs a line starting with "Subject:" '
                          "followed by the mail subject.")
-    return Template(subject, "".join(blocks))
+    with open(target, encoding="utf-8-sig") as fh:
+        page = fh.read()
+
+    # Ảnh nằm ở file rời cạnh file HTML → đổi sang "cid:" để nhúng vào mail.
+    images = {}
+
+    def embed(match):
+        file = os.path.join(folder.name, urllib.parse.unquote(html.unescape(match[2])))
+        if not os.path.isfile(file):
+            return match[0]
+        cid = f"img_{os.path.basename(file)}"
+        images[cid] = file
+        return f"{match[1]}cid:{cid}{match[3]}"
+
+    page = _IMG_RE.sub(embed, page)
+    # Khoảng cách 0 của các đoạn này chỉ nằm trong CSS, Word đọc lại thì bỏ qua
+    # nên bullet bị giãn ra → ghi thẳng vào từng đoạn.
+    page = _TIGHT_RE.sub(
+        lambda m: f"{m[1]} style='margin-bottom:0in;{m[2] or ''}'", page)
+    # Phần đầu trang chứa CSS, cũng dùng dấu { } → tách ra để không lẫn với key.
+    cut = page.index("<body")
+    return Template(html.escape(subject, quote=False), page[:cut], page[cut:],
+                    images, folder)
 
 
 # ---------------------------------------------------------------- thay key
@@ -255,7 +234,7 @@ def unknown_keys(template, headers):
     """Các key trong mẫu không khớp cột nào, kể cả ngoặc nhọn thiếu một bên."""
     known = {norm_key(h) for h in headers}
     bad = []
-    for text in template:
+    for text in (template.subject, template.body):
         for inner in _KEY_RE.findall(text):
             name = _key_name(inner)
             if norm_key(name) not in known:
@@ -288,10 +267,12 @@ def _fill(text, values):
 def render(template, row):
     """(tiêu đề dạng chữ thuần, nội dung HTML) của một dòng."""
     subject = _TAG_RE.sub(" ", _fill(template.subject, row.values))
-    return _clean(html.unescape(subject)), _fill(template.html, row.values)
+    return (_clean(html.unescape(subject)),
+            template.head + _fill(template.body, row.values))
 
 
 def send_row(template, row, cc="", account=""):
     subject, body = render(template, row)
     outlook.send_mail(row.email, subject, "", cc=cc, html=body,
-                      account_smtp=account or None, attachments=[row.path])
+                      account_smtp=account or None, attachments=[row.path],
+                      inline_images=template.images)

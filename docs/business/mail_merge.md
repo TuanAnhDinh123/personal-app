@@ -2,7 +2,7 @@
 
 Gửi mail hàng loạt qua Outlook: mỗi dòng Excel một mail, kèm một file PDF riêng.
 
-**Vào từ:** *Office → Mail Merge* · **Cần:** Windows + Outlook
+**Vào từ:** *Office → Mail Merge* · **Cần:** Windows + Outlook + Word
 
 ## 1. Nghiệp vụ & mục đích
 
@@ -35,7 +35,8 @@ HR cần gửi cho từng người một thông báo có nội dung và file PDF
 
 - Key khớp với tên cột, không phân biệt hoa/thường và khoảng trắng thừa. Dùng được cả trong tiêu đề mail.
 - Ngày điền dạng `dd/MM/yyyy`, số nguyên không có `.0`. Các định dạng số khác của Excel (số 0 đứng đầu, `%`…) không được giữ; ô lỗi như `#N/A` điền nguyên văn.
-- Từ Word giữ lại: đậm, nghiêng, gạch chân, màu, cỡ chữ đặt trực tiếp trên chữ, và bảng (luôn có viền). **Không giữ:** font, căn lề, dấu đầu dòng và số tự động, ảnh, link, định dạng đến từ style.
+- Mail giữ định dạng của file Word: font, căn lề, giãn dòng, bullet, bảng, ảnh, link. Header/footer, khổ giấy và lề trang không có trong mail.
+- Mẫu được đọc từ một bản sao, file Word gốc không bị sửa. Track Changes được coi như đã chấp nhận, comment bị bỏ.
 - Mọi ô được lưu mỗi lần bấm *Send*.
 - App không nhớ ai đã được gửi: bấm *Send* lần nữa là gửi lại từ đầu. Muốn gửi tiếp phần còn lại thì xóa các dòng đã gửi khỏi Excel.
 
@@ -47,6 +48,7 @@ HR cần gửi cho từng người một thông báo có nội dung và file PDF
 | Dòng trống | Bỏ qua, không báo |
 | Key trong Word không khớp cột nào, hoặc thiếu một bên ngoặc nhọn | Báo lỗi liệt kê key sai, không gửi mail nào |
 | Thiếu cột `Email`/`Path`, trùng tên cột, Word không có dòng `Subject:` | Báo lỗi, không gửi |
+| Máy không có Word, hoặc file mẫu có mật khẩu | Báo lỗi, không gửi |
 | Outlook đang đóng lúc gửi | Tool vẫn ghi ✓ nhưng mail nằm ở Outbox; mở Outlook và để tới khi Outbox trống |
 | Một mail gửi lỗi | Ghi ✗ kèm lý do, gửi tiếp dòng sau |
 | Bấm *Cancel* giữa chừng | Dừng trước mail kế tiếp, báo còn bao nhiêu và từ dòng nào |

@@ -29,6 +29,8 @@ _PR_SMTP_ADDRESS = "http://schemas.microsoft.com/mapi/proptag/0x39FE001E"
 # PR_ATTACH_CONTENT_ID — gắn Content-ID cho file đính kèm để nhúng thẳng vào
 # HTMLBody qua "cid:" (ảnh hiện to trong mail, không phải file rời).
 _PR_ATTACH_CONTENT_ID = "http://schemas.microsoft.com/mapi/proptag/0x3712001E"
+# PR_ATTACHMENT_HIDDEN — ảnh đã nhúng thì không hiện thêm ở danh sách đính kèm.
+_PR_ATTACHMENT_HIDDEN = "http://schemas.microsoft.com/mapi/proptag/0x7FFE000B"
 
 
 def available():
@@ -470,7 +472,7 @@ def list_accounts():
 
 
 def send_mail(to, subject, body, cc="", html="", account_smtp=None, attachments=None,
-              deferred_until=None, inline_attachment=False):
+              deferred_until=None, inline_attachment=False, inline_images=None):
     """Tạo và GỬI một mail qua Outlook (mặc định dùng tài khoản mặc định).
 
     Nếu truyền `html`, mail sẽ gửi dạng HTML (có định dạng) qua HTMLBody;
@@ -488,6 +490,8 @@ def send_mail(to, subject, body, cc="", html="", account_smtp=None, attachments=
     `inline_attachment`: True thì FILE ĐẦU TIÊN trong `attachments` được nhúng
     thẳng vào nội dung mail qua "cid:" (hiện to ngay khi mở mail, như thiệp
     thật, không phải icon file đính kèm rời) — `body`/`html` bị bỏ qua.
+    `inline_images`: {cid: đường dẫn} — ảnh nằm trong `html`, nơi dùng là
+    <img src="cid:...">; không hiện ở danh sách file đính kèm.
     `deferred_until`: datetime — HẸN GIỜ gửi. Mail không đi ngay mà nằm ở
     Outbox tới đúng thời điểm này mới được chuyển đi (thuộc tính
     DeferredDeliveryTime của Outlook). Tài khoản Exchange thì server giữ mail;
@@ -506,6 +510,10 @@ def send_mail(to, subject, body, cc="", html="", account_smtp=None, attachments=
             mail.CC = cc
         mail.Subject = subject
         attached = [mail.Attachments.Add(str(path)) for path in (attachments or [])]
+        for cid, path in (inline_images or {}).items():
+            props = mail.Attachments.Add(str(path)).PropertyAccessor
+            props.SetProperty(_PR_ATTACH_CONTENT_ID, cid)
+            props.SetProperty(_PR_ATTACHMENT_HIDDEN, True)
         if inline_attachment and attached:
             cid = "card0"
             attached[0].PropertyAccessor.SetProperty(_PR_ATTACH_CONTENT_ID, cid)

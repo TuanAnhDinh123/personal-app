@@ -6,6 +6,7 @@ dựng giao diện và chạy vòng gửi.
 import os
 
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication
 
 from app.core import config, mail_merge, outlook
 from app_qt import widgets
@@ -43,9 +44,8 @@ class MailMergeTool(BaseTool):
         widgets.hint(
             parent,
             "Start one line with \"Subject:\" for the mail subject; the rest is the mail "
-            "body. Type keys such as {MSNV} where values should go.\n"
-            "Bold, italic, underline, color, font size and tables are kept. Bullets, "
-            "numbering, images and links are not.")
+            "body and keeps its Word formatting. Type keys such as {MSNV} where values "
+            "should go.")
         self._cc = widgets.text_row(parent, "CC (separate addresses with ;)")
         self._from = widgets.text_row(parent, "From", "Blank = default Outlook account")
         self._test = widgets.checkbox(parent, "Test: send only the first row")
@@ -89,11 +89,18 @@ class MailMergeTool(BaseTool):
             self.error("Error", "Outlook (with pywin32) is required to send emails.")
             return
 
+        # Mở Word ngầm để đọc mẫu mất vài giây.
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        problem = None
         try:
             headers, rows = mail_merge.read_rows(excel)
             template = mail_merge.read_template(word)
         except Exception as exc:
-            self.error("Error", f"Couldn't read the files:\n{exc}")
+            problem = exc
+        finally:
+            QApplication.restoreOverrideCursor()
+        if problem is not None:
+            self.error("Error", f"Couldn't read the files:\n{problem}")
             return
         bad = mail_merge.unknown_keys(template, headers)
         if bad:
