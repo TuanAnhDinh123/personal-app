@@ -18,6 +18,7 @@
 | **Office** | [Gate-Open Mail](gate_open_mail.md) | Mail nhờ Security mở cổng cho ứng viên hôm nay |
 | | [Interview Follow-up](interview_follow_up.md) | Nhắc gửi kết quả phỏng vấn |
 | | [Birthday emails](birthday_email.md) | Gửi thiệp sinh nhật đúng ngày |
+| | [Mail Merge](mail_merge.md) | Gửi mail hàng loạt từ Excel + mẫu Word, mỗi người một file PDF |
 | **Files & Documents** | [Split Payroll](split_payroll.md) | Tách file lương theo nhà cung cấp |
 | | [Quarterly Bonus](quarterly_bonus.md) | Tổng hợp lỗi chấm công theo quý |
 | | [PDF → Text](pdf_to_text.md) | Lấy văn bản từ PDF, kể cả bản scan |
