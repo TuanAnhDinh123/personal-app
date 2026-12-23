@@ -52,6 +52,20 @@ Những chỗ dễ làm sai khi sửa code, kèm lý do. Đọc mục liên quan
 
 Trong subquery, cột của truy vấn ngoài dùng được ở `WHERE` nhưng **không** dùng được ở `ORDER BY` (lỗi `no such column`). Muốn "ưu tiên dòng của đơn này, không có thì dòng mới nhất cùng vị trí" thì viết `COALESCE((subquery theo đơn), (subquery theo vị trí))`, như phần điểm AI trong `cv_repository._candidate_select`.
 
+## Ô chọn gõ được (`SearchableComboBox`)
+
+[widgets.py](../../app_qt/widgets.py) — dùng cho ô *Position* (`FilterSelect(searchable=True)`, form `"searchable": True`, `PositionCombo`) và ô người phỏng vấn.
+
+- Combo gõ được có `currentText()` = **chữ đang gõ**, và `setCurrentText()` chỉ đổi chữ, không đổi mục. Đọc giá trị theo `itemText(currentIndex())`, chọn sẵn bằng `setCurrentIndex`.
+- "Lựa chọn trước đó" (mốc quay về khi gõ không khớp) cập nhật qua `currentIndexChanged`. Đổi danh sách/lựa chọn mà chặn signal thì phải gọi `remember_current()`.
+- Thêm mục vào combo đang rỗng thì Qt tự chọn mục đầu → muốn "chưa chọn" phải `setCurrentIndex(-1)` sau đó.
+- Popup gợi ý khi gõ là của `QCompleter`, không qua `showPopup` → `on_open` được gọi thêm ở phím gõ đầu tiên của mỗi lượt gõ, rồi trả lại chữ đang gõ.
+- Đọc giá trị khi người dùng có thể đang gõ dở (bấm Save, bấm Scan) → gọi `settle()` trước.
+
+## Script test và DB dùng chung
+
+Ngoài việc trỏ `cv_repository._db_path` sang bản sao, phải gỡ hook của `shared_db`: module này gắn hook vào `cv_repository` **ngay khi được import** (nhiều tool import nó) và đọc `_db_path()` lúc chạy, nên lượt ghi đầu tiên của script sẽ đẩy bản sao lên thư mục dùng chung. Import xong mới gỡ: `repo.set_connect_hook(None); repo.set_write_hooks(None, None)`.
+
 ## Hộp lưu file của Windows
 
 Hộp thoại lưu file chỉ hỏi được có/không khi trùng tên. Nơi cần ba lựa chọn (*Append / Overwrite / Cancel*) truyền `DontConfirmOverwrite` rồi tự hỏi bằng `dialogs.choose()`.

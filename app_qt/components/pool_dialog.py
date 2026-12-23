@@ -323,21 +323,26 @@ class PoolMatchDialog(ModalDialog):
         return self._result
 
 
-class PositionCombo(widgets.ComboBox):
+class PositionCombo(widgets.SearchableComboBox):
     """Ô chọn VỊ TRÍ tuyển dụng — file JD lấy theo vị trí (positions.jd_file_path).
 
-    Danh sách nạp lại từ DB mỗi lần bấm mở, nên vị trí/JD vừa thêm ở trang
-    "Positions" là thấy ngay, không cần mở lại tool.
+    Gõ được để lọc; ẩn vị trí Closed (quy tắc chung `cv_screening.position_choices`).
+    Danh sách nạp lại từ DB mỗi lần bấm mở và ở phím gõ đầu tiên, nên vị trí/JD
+    vừa thêm hoặc vừa đóng ở trang "Positions" thấy ngay, không cần mở lại tool.
+
+    Mặc định CHƯA CHỌN gì: không tự nhảy về vị trí đầu danh sách, vì chấm CV
+    nhầm vị trí tốn lượt AI mà không ai để ý. Vị trí đang chọn bị đóng (hoặc
+    bị xóa) → ô về trống.
     """
 
     def __init__(self, parent=None):
-        super().__init__(parent)
+        super().__init__(parent, allow_none=True)
         self._rows = {}          # nhãn hiển thị → sqlite3.Row của vị trí
-        self.on_open = self.reload   # hook của widgets.ComboBox: nạp lại khi bung
+        self.on_open = self.reload   # nạp lại khi bung / khi bắt đầu gõ
         self.reload()
 
     @staticmethod
-    def _label(row):
+    def _describe(row, title):
         """'Backend Dev · IT' (thêm '⚠ no JD file' nếu vị trí chưa gắn JD).
 
         KHÔNG kèm tên file JD: Qt lấy bề rộng tối thiểu của combo theo option
@@ -345,41 +350,46 @@ class PositionCombo(widgets.ComboBox):
         thẻ và sinh thanh cuộn ngang. Nhãn gọn cũng là quy ước chung của các
         màn khác (xem candidate_db._position_options).
         """
-        title = (row["position_title"] or f"#{row['position_id']}").strip()
         dept = (row["department_name"] or "").strip()
         left = f"{title} · {dept}" if dept else title
         return left if (row["jd_file_path"] or "").strip() else f"{left}  —  ⚠ no JD file"
 
+    def _selected_row(self):
+        i = self.currentIndex()
+        return self._rows.get(self.itemText(i)) if i >= 0 else None
+
     def reload(self):
-        keep = self.currentText()
+        cur = self._selected_row()
         try:
-            rows = repo.list_positions()
+            choices = cv_screening.position_choices(describe=self._describe)
         except Exception:   # noqa: BLE001 — DB lỗi/chưa có: để list rỗng, báo khi chạy
-            rows = []
-        self._rows = {self._label(r): r for r in rows}
+            choices = []
+        self._rows = dict(choices)
         self.blockSignals(True)
         self.clear()
         self.addItems(list(self._rows))
         self.blockSignals(False)
-        self.select_text(keep)
-
-    def select_text(self, text):
-        i = self.findText(text) if text else -1
-        if i >= 0:
-            self.setCurrentIndex(i)
+        self.select_position(cur["position_id"] if cur is not None else None)
 
     def select_position(self, pos_id):
-        """Chọn lại vị trí theo id (dùng khi mở tool: nhớ lựa chọn lần trước)."""
-        if pos_id in (None, ""):
-            return
-        for label, row in self._rows.items():
-            if str(row["position_id"]) == str(pos_id):
-                self.select_text(label)
-                return
+        """Chọn vị trí theo id (vd nhớ lựa chọn lần trước). Không có trong danh
+        sách (đã Closed / đã xóa / id rỗng) → để trống."""
+        i = -1
+        if pos_id not in (None, ""):
+            i = next((n for n, row in enumerate(self._rows.values())
+                      if str(row["position_id"]) == str(pos_id)), -1)
+        self.blockSignals(True)
+        self.setCurrentIndex(i)
+        self.blockSignals(False)
+        if i < 0 and self.lineEdit().text():
+            self.lineEdit().clear()
+        self.remember_current()
 
     def current_row(self):
-        """sqlite3.Row của vị trí đang chọn (None nếu chưa chọn / danh sách rỗng)."""
-        return self._rows.get(self.currentText())
+        """sqlite3.Row của vị trí đang chọn (None nếu chưa chọn / danh sách rỗng).
+        Chốt chữ đang gõ dở trước khi đọc (bấm nút chạy khi ô vẫn đang gõ)."""
+        self.settle()
+        return self._selected_row()
 
 
 class PositionPickDialog(ModalDialog):
@@ -417,9 +427,12 @@ class PositionPickDialog(ModalDialog):
     def _confirm(self):
         pos = self.combo.current_row()
         if pos is None:
-            dialogs.warning(self, "No position",
-                            "There are no positions yet — add one with a JD file "
-                            "under Master Data → Positions.")
+            if self.combo.count():
+                dialogs.warning(self, "No position", "Please choose a position.")
+            else:
+                dialogs.warning(self, "No position",
+                                "There are no open positions — add one with a JD "
+                                "file under Master Data → Positions.")
             return
         try:
             self.jd, self.jd_hash = cv_screening.load_position_jd(pos)

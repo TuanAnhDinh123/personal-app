@@ -13,7 +13,7 @@ Mỗi đợt tuyển nhận hàng chục CV, đọc và tóm tắt từng cái m
 | Ô | Ý nghĩa |
 |---|---|
 | *CV folder* | Thư mục chứa CV dạng **PDF** |
-| *Position* | Vị trí tuyển dụng; JD lấy từ file đã gắn cho vị trí ở [Master Data → Positions](master_data.md) |
+| *Position* | Vị trí tuyển dụng; JD lấy từ file đã gắn cho vị trí ở [Master Data → Positions](master_data.md). Gõ được để lọc (khớp chữ ở bất kỳ đâu, không cần dấu); chỉ liệt kê vị trí chưa *Closed*; nhãn kèm phòng ban và cảnh báo *no JD file* |
 | *Extra instructions for the AI* | Yêu cầu thêm, vd "ưu tiên nói tiếng Anh, tối thiểu 2 năm kinh nghiệm" |
 
 **Chuẩn hóa tên file** (nút *Normalize file names*): thư mục · *prefix* · *start code* · danh sách từ nhiễu cần bỏ khỏi tên (`cv`, `resume`, `hồ sơ`…).
@@ -79,6 +79,7 @@ Mỗi đợt tuyển nhận hàng chục CV, đọc và tóm tắt từng cái m
 |---|---|
 | Hết hạn mức API (429) / lỗi AI | Dừng tại CV đó; bấm quét lại sẽ tiếp tục phần còn lại. Tự thử lại tối đa 4 lần trước khi dừng |
 | Vị trí chưa gắn JD, file JD mất, JD là ảnh scan | Báo lỗi, không quét |
+| Chưa chọn vị trí, hoặc vị trí dùng lần trước nay đã *Closed* | Ô *Position* để trống (không tự chọn vị trí đầu danh sách); bấm quét → báo chọn vị trí, kèm tên vị trí đã đóng nếu có |
 | Máy khác đang ghi DB dùng chung | Báo khi bắt đầu quét (sau bảng *Already in the pool*), trước khi gọi AI. Trong lúc bảng đang mở, máy khác vẫn ghi được |
 | Không còn PDF nào trong thư mục | Báo "No CVs left to scan" |
 | Mọi CV đều bị *Skip* | Báo "Nothing to scan", không đổi gì |

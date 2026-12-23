@@ -2,7 +2,8 @@
 
 Dựng field từ danh sách `specs`. Mỗi spec là dict {"key","label","kind"[,...]}:
     kind ∈ text | int | decimal | textarea | file | dropdown | choice | section
-  - dropdown: "options" = dict {tên → id} (hoặc callable trả dict).
+  - dropdown: "options" = dict {tên → id} (hoặc callable trả dict);
+              "searchable": True → gõ được để lọc (mặc định False).
   - choice:   "choices" = list[str]; "allow_empty" (mặc định False).
   - file:     "filetypes" = list[(nhãn, "*.ext *.ext2")].
   - section:  chỉ hiện tiêu đề nhóm.
@@ -46,6 +47,7 @@ class FormDialog(ModalDialog):
         self._on_save = on_save
         self._on_delete = on_delete
         self._getters = {}
+        self._searchables = []   # ô dropdown gõ được — chốt chữ gõ dở trước khi lưu
         self._required = {}
         self._saved = False
         self._has_grow = False   # có field "grow" → field đó nở, không thêm stretch cuối
@@ -174,14 +176,21 @@ class FormDialog(ModalDialog):
             elif kind == "dropdown":
                 opts = spec["options"]() if callable(spec["options"]) else spec["options"]
                 self._label(form, label)
-                combo = widgets.ComboBox(form)
+                if spec.get("searchable"):
+                    # Xóa hết chữ rồi rời ô = bỏ chọn (giá trị None, như '— None —').
+                    combo = widgets.SearchableComboBox(form, allow_none=True)
+                    combo.set_unmatched({_NONE})
+                    self._searchables.append(combo)
+                else:
+                    combo = widgets.ComboBox(form)
                 combo.addItems([_NONE] + list(opts))
                 try:
                     cur_id = self._current[key] if self._current is not None else None
                 except (KeyError, IndexError):
                     cur_id = None
                 cur_name = next((n for n, i in opts.items() if i == cur_id), _NONE)
-                combo.setCurrentText(cur_name)
+                # Chọn theo INDEX: setCurrentText của combo gõ được chỉ đổi chữ.
+                combo.setCurrentIndex(max(combo.findText(cur_name), 0))
                 self._form_col.addWidget(combo)
                 self._getters[key] = lambda c=combo, o=opts: o.get(c.currentText())
 
@@ -207,6 +216,8 @@ class FormDialog(ModalDialog):
 
     # ------------------------------------------------------------- lưu
     def _save(self):
+        for combo in self._searchables:
+            combo.settle()
         data = {k: g() for k, g in self._getters.items()}
         for k, lbl in self._required.items():
             if not data.get(k):

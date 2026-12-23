@@ -19,7 +19,7 @@ Mỗi trang là một bảng với *Add / Edit / Delete / Reload*.
 | *Levels* | Director, Manager, Officer… + thứ tự | Nhân viên |
 | *Cost centers* | Mã (`VN1001`…) + Group function (`VNPlant` / `Corporate` / `R&D`) | Nhân viên, gom chi phí theo nhóm |
 | *Code lists* | Nhiều danh mục một cột: *Qualification · Qualification (VN) · ID issued place*; ô chọn phía trên quyết định đang sửa danh mục nào | Nhân viên |
-| *Positions* | Vị trí tuyển dụng · **file JD** · **3 mẫu mail** cho 3 vòng phỏng vấn | [AI CV Scan](cv_scan.md), [Send email](candidate_email.md) |
+| *Positions* | Vị trí tuyển dụng · **status** · **file JD** · **3 mẫu mail** cho 3 vòng phỏng vấn | [AI CV Scan](cv_scan.md), [Candidate Manager](candidate_management.md), [Send email](candidate_email.md) |
 | *Mail templates* | Tên · loại · CC · tiêu đề · nội dung rich text; nút *Duplicate* | [Send email](candidate_email.md) |
 | *Skills* | Kỹ năng chuẩn + các cách viết khác (`JS; ECMAScript`) | Đối chiếu kỹ năng CV ↔ JD |
 | *Courses* | Tên · loại · ngày · địa điểm · nội dung | [Training courses](training_course.md) |
@@ -37,6 +37,7 @@ Mở trang → *Add* / chọn dòng → *Edit* hoặc *Delete*. *Duplicate* (ch�
 - **Functions** sửa trong form của phòng ban: thêm tên là tạo, bỏ tên là xóa, tên giữ nguyên thì giữ nguyên bản ghi.
 - Giá trị trong *Code lists* và *Functions* phải viết **đúng như trong file Excel nhân sự**: *Bulk Import* từ chối ô không khớp.
 - Mỗi vị trí có **đúng một JD**, tiêu đề JD là tên vị trí.
+- **Status** của vị trí: *Open* · *Paused* · *Closed* (để trống được). *Closed* = ngừng tuyển: vị trí bị ẩn khỏi các ô chọn vị trí của *Candidate Manager* (ô lọc, form, *Screen for another position*) và *AI CV Scan*; ô lọc có *Show closed* để xem lại. *Open*, *Paused* và trống vẫn hiện. Trang *Positions* và *Export to Excel* vẫn thấy mọi vị trí; mở lại = đổi status khỏi *Closed*. Ứng viên và đơn của vị trí đã đóng giữ nguyên.
 - Loại mẫu mail chỉ để phân nhóm, trừ `Application Thank You`: loại này được lọc riêng cho thư cảm ơn.
 - Biến dùng trong mẫu mail: `{name}` `{possion}` `{date}` `{time_start}` `{time_end}`.
 

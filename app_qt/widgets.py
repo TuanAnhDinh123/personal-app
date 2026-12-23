@@ -86,6 +86,7 @@ class _FoldFilterModel(QSortFilterProxyModel):
     """Giữ lại những dòng CHỨA chuỗi đang gõ (so sánh sau khi bỏ dấu)."""
 
     _needle = ""
+    skip = frozenset()   # mục KHÔNG hiện khi đang gõ (vd '— All —', '— None —')
 
     def set_needle(self, text):
         self._needle = fold(text.strip())
@@ -94,7 +95,8 @@ class _FoldFilterModel(QSortFilterProxyModel):
     def filterAcceptsRow(self, row, parent):
         if not self._needle:
             return True
-        return self._needle in fold(self.sourceModel().index(row, 0, parent).data())
+        text = self.sourceModel().index(row, 0, parent).data()
+        return text not in self.skip and self._needle in fold(text)
 
 
 class _FoldCompleter(QCompleter):
@@ -124,14 +126,27 @@ class SearchableComboBox(ComboBox):
     phải hứng những cái tên gõ nhầm.
 
     Đọc/ghi giá trị bằng `.currentText()` / `.setCurrentText()` như ComboBox
-    thường (muốn chọn tên ngoài danh sách thì `addItem` tên đó trước).
+    thường (muốn chọn tên ngoài danh sách thì `addItem` tên đó trước). Đổi
+    danh sách/lựa chọn bằng code mà chặn signal thì gọi `remember_current()`
+    để mốc "lựa chọn trước đó" không bị cũ.
+
+    `allow_none=True`: ô được ở trạng thái CHƯA CHỌN (index -1) — xóa hết chữ
+    rồi rời ô thì về -1; không khớp mà trước đó chưa chọn thì cũng về -1. Mặc
+    định (False) không khớp gì sẽ về mục đầu danh sách.
+
+    `on_open` (của ComboBox) chạy cả khi bung danh sách lẫn ở PHÍM GÕ ĐẦU TIÊN
+    của mỗi lượt gõ (popup gợi ý khi gõ không đi qua showPopup) — một lượt gõ
+    chỉ nạp lại một lần, không theo từng phím.
     """
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, allow_none=False):
         super().__init__(parent)
         self.setEditable(True)
         self.setInsertPolicy(QComboBox.NoInsert)
         self.lineEdit().setPlaceholderText("Type to search…")
+        self._allow_none = allow_none
+        self._unmatched = frozenset()
+        self._fresh = False     # lượt gõ hiện tại đã nạp lại danh sách chưa
 
         self._filter = _FoldFilterModel(self)
         self._filter.setSourceModel(self.model())
@@ -143,25 +158,76 @@ class SearchableComboBox(ComboBox):
         # "QComboBox QAbstractItemView" không với tới — đặt tên để QSS bắt được.
         comp.popup().setObjectName("ComboPopup")
 
-        self._accepted = self.currentText()
-        self.currentIndexChanged.connect(self._remember)
+        self._accepted = ""
+        self.remember_current()
+        self.currentIndexChanged.connect(self.remember_current)
         self.lineEdit().editingFinished.connect(self._settle_text)
+        self.lineEdit().textEdited.connect(self._on_text_edited)
 
-    def _remember(self, *_):
-        self._accepted = self.currentText()
+    def set_unmatched(self, texts):
+        """Các mục không tham gia khớp khi gõ (dòng '— All —' / '— None —'):
+        vẫn chọn được bằng chuột, chỉ không hiện trong gợi ý và không được tự
+        chọn khi chữ gõ "khớp duy nhất"."""
+        self._unmatched = frozenset(texts)
+        self._filter.skip = self._unmatched
+
+    def remember_current(self, *_):
+        """Ghi nhận mục đang chọn làm "lựa chọn trước đó" (mốc để quay về khi
+        chữ gõ không khớp). Đọc theo index, không theo chữ đang gõ."""
+        i = self.currentIndex()
+        self._accepted = self.itemText(i) if i >= 0 else ""
+
+    def showPopup(self):
+        super().showPopup()        # on_open đã nạp lại danh sách
+        self._fresh = True
+
+    def _on_text_edited(self, text):
+        """Phím gõ đầu tiên của lượt → nạp lại danh sách (on_open) rồi trả lại
+        đúng chữ đang gõ, vì nạp lại xóa/đặt lại ô nhập."""
+        if self._fresh:
+            return
+        self._fresh = True
+        if not callable(self.on_open):
+            return
+        edit = self.lineEdit()
+        pos = edit.cursorPosition()
+        self.on_open()
+        if edit.text() != text:
+            edit.setText(text)
+            edit.setCursorPosition(pos)
+
+    def settle(self):
+        """Chốt chữ đang gõ dở thành một mục thật — gọi trước khi đọc giá trị
+        (vd bấm Save khi ô vẫn đang gõ)."""
+        self._settle_text()
 
     def _settle_text(self):
-        """Chốt text đang gõ dở thành một mục thật khi ô mất focus."""
+        """Chốt text đang gõ dở thành một mục thật (rời ô, Enter, hoặc settle())."""
+        self._fresh = False
         text = self.currentText().strip()
+        if not text and self._allow_none:
+            self._select(-1)
+            return
         i = self.findText(text, Qt.MatchFixedString)
         if i < 0 and text:
             # 'phuong' chỉ ra đúng một người thì chọn luôn — gõ tắt là đủ.
             hits = [n for n in range(self.count())
-                    if fold(text) in fold(self.itemText(n))]
+                    if self.itemText(n) not in self._unmatched
+                    and fold(text) in fold(self.itemText(n))]
             i = hits[0] if len(hits) == 1 else -1
-        if i < 0:
+        if i < 0 and self._accepted:
             i = self.findText(self._accepted, Qt.MatchFixedString)
-        self.setCurrentIndex(max(i, 0))
+        if i < 0 and not self._allow_none:
+            i = 0 if self.count() else -1
+        self._select(i)
+
+    def _select(self, i):
+        self.setCurrentIndex(i)
+        # Index vốn đã là -1 thì setCurrentIndex(-1) không đổi gì → phải tự xóa
+        # chữ gõ dở, kẻo ô hiện chữ mà giá trị là "chưa chọn".
+        if i < 0 and self.lineEdit().text():
+            self.lineEdit().clear()
+        self.remember_current()
 
 
 class TextEdit(QTextEdit):
@@ -722,26 +788,44 @@ class FilterSelect(QWidget):
         .set_options(labels)  – nạp danh sách (giữ lựa chọn cũ nếu còn)
         .value()              – nhãn đang chọn, "" nghĩa là 'tất cả'
         .clear()              – về 'tất cả'
+
+    `searchable=True`: gõ được để lọc danh sách (bên trong là SearchableComboBox).
+    `changed` chỉ phát khi đã CHỐT được một lựa chọn khác lần trước — click/
+    Enter chọn một mục, hoặc rời ô khi chữ gõ khớp đúng một mục; không phát
+    theo từng phím. Rời ô khi chữ gõ không khớp / khớp nhiều mục → quay về lựa
+    chọn trước đó (kể cả 'tất cả'); xóa hết chữ rồi rời ô → 'tất cả'.
     """
 
     changed = Signal()
     _ALL = "— All —"   # dòng đầu trong menu để bỏ chọn, quay về 'tất cả'
 
-    def __init__(self, title, parent=None, allow_all=True):
+    def __init__(self, title, parent=None, allow_all=True, searchable=False):
         super().__init__(parent)
         self._title = title
         # allow_all=False → KHÔNG có dòng '— Tất cả —'; luôn có đúng 1 lựa chọn
         # thực (option đầu tiên) → dùng cho ô bắt buộc chọn 1 (vd 1 khóa học).
         self._allow_all = allow_all
         self._first = 1 if allow_all else 0   # index option THỰC đầu tiên
+        self._searchable = searchable
+        self._committed = ""                  # giá trị lần chốt gần nhất
         self.setFixedHeight(54)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
 
-        self.combo = ComboBox(self)
+        if searchable:
+            self.combo = SearchableComboBox(self, allow_none=allow_all)
+            # Ô gõ được hiện placeholder của ô nhập, không phải của combo.
+            self.combo.lineEdit().setPlaceholderText(title)
+            self.combo.set_unmatched({self._ALL})
+            self.combo.activated.connect(self._commit)
+            # Nối SAU SearchableComboBox._settle_text (nối trong __init__ của
+            # nó) → chạy khi chữ gõ đã được chốt thành một mục.
+            self.combo.lineEdit().editingFinished.connect(self._commit)
+        else:
+            self.combo = ComboBox(self)
+            self.combo.activated.connect(self._on_activated)
         self.combo.setPlaceholderText(title)   # hiện khi currentIndex == -1
-        self.combo.activated.connect(self._on_activated)
         lay.addWidget(self.combo)
 
         # Nhãn nổi (chỉ hiện khi đã chọn) — đặt đè lên góc trên-trái ô.
@@ -764,16 +848,18 @@ class FilterSelect(QWidget):
         else:
             self.combo.setCurrentIndex(0 if self.combo.count() else -1)  # option đầu
         self.combo.blockSignals(False)
-        self._sync()
+        self._settled_by_code()
 
     def set_open_hook(self, callback):
         """Đăng ký hàm chạy mỗi khi người dùng bung dropdown (để nạp lại option
-        từ DB → luôn tươi mới dù trang đã bị cache)."""
+        từ DB → luôn tươi mới dù trang đã bị cache). Ô `searchable` gọi cả ở
+        phím gõ đầu tiên của mỗi lượt gõ."""
         self.combo.on_open = callback
 
     def value(self):
-        return (self.combo.currentText()
-                if self.combo.currentIndex() >= self._first else "")
+        # Đọc theo INDEX: ô gõ được có currentText() là chữ đang gõ dở.
+        i = self.combo.currentIndex()
+        return self.combo.itemText(i) if i >= self._first else ""
 
     def set_value(self, label):
         """Chọn sẵn 1 option theo nhãn (đặt mặc định bằng code). KHÔNG phát tín
@@ -786,12 +872,22 @@ class FilterSelect(QWidget):
             self.combo.setCurrentIndex(-1)
         else:
             self.combo.setCurrentIndex(0 if self.combo.count() else -1)
-        self._sync()
+        self._settled_by_code()
 
     def clear(self):
         # allow_all=False không có 'tất cả' → về option đầu thay vì bỏ chọn.
         self.combo.setCurrentIndex(-1 if self._allow_all else
                                    (0 if self.combo.count() else -1))
+        self._settled_by_code()
+
+    def _settled_by_code(self):
+        """Sau khi code đổi danh sách/lựa chọn (không phát `changed`): cập nhật
+        mốc 'lựa chọn trước đó' + giá trị đã chốt, rồi vẽ lại nhãn nổi."""
+        if self._searchable:
+            if self.combo.currentIndex() < 0 and self.combo.lineEdit().text():
+                self.combo.lineEdit().clear()
+            self.combo.remember_current()
+        self._committed = self.value()
         self._sync()
 
     def _on_activated(self, idx):
@@ -800,11 +896,24 @@ class FilterSelect(QWidget):
         self._sync()
         self.changed.emit()
 
+    def _commit(self, *_):
+        """(searchable) Chốt lựa chọn của người dùng; phát `changed` nếu khác
+        lần chốt trước — activated và editingFinished có thể cùng chạy cho một
+        lần chọn nên phải so giá trị để không tìm hai lần."""
+        if self._allow_all and self.combo.currentIndex() == 0:
+            self.combo.setCurrentIndex(-1)     # '— All —' → placeholder
+        self.combo.remember_current()
+        self._sync()
+        value = self.value()
+        if value != self._committed:
+            self._committed = value
+            self.changed.emit()
+
     def _sync(self):
         """Đồng bộ nhãn nổi + trạng thái viền theo việc đã chọn hay chưa."""
         floated = self.combo.currentIndex() >= self._first
         # Ô hẹp cắt cụt nhãn dài bằng "…" → cho xem đủ qua tooltip khi rê chuột.
-        self.combo.setToolTip(self.combo.currentText() if floated else "")
+        self.combo.setToolTip(self.value() if floated else "")
         self.float_lbl.setVisible(floated)
         self.combo.setProperty("floated", "true" if floated else "false")
         self.combo.style().unpolish(self.combo)

@@ -54,6 +54,75 @@ def position_label(pos) -> str:
     return (pos["position_title"] or f"#{pos['position_id']}").strip()
 
 
+# ═══════════════════════ Danh sách vị trí cho ô chọn ═══════════════════════
+# Quy tắc DÙNG CHUNG cho mọi ô chọn vị trí của luồng tuyển dụng (ô lọc và form
+# của Candidate Manager, AI CV Scan, Screen for another position). Trang Master
+# Data → Positions và Export to Excel vẫn đọc thẳng repo.list_positions() để
+# thấy MỌI vị trí.
+
+CLOSED_SUFFIX = " (Closed)"
+
+
+def is_position_closed(pos) -> bool:
+    """Vị trí có status Closed (không phân biệt hoa thường). Open, Paused và
+    status trống đều tính là còn dùng."""
+    return (pos["status"] or "").strip().casefold() == "closed"
+
+
+def _distinct_title(pos, twins) -> str:
+    """Tên vị trí, thêm mã JRF (không có thì ID) khi có vị trí khác trùng tên."""
+    title = position_label(pos)
+    if len(twins) < 2:
+        return title
+    jrf = (pos["jrf_code"] or "").strip()
+    same_jrf = sum(1 for t in twins if (t["jrf_code"] or "").strip() == jrf)
+    return f"{title} [JRF {jrf}]" if jrf and same_jrf == 1 else \
+        f"{title} [ID {pos['position_id']}]"
+
+
+def position_choices(include_closed=False, keep_ids=(), describe=None, rows=None):
+    """[(nhãn, row vị trí)] cho một ô chọn vị trí — mỗi nhãn ứng với đúng một
+    position_id.
+
+    - Ẩn vị trí Closed, trừ khi `include_closed` hoặc id nằm trong `keep_ids`
+      (vd form sửa ứng viên đang thuộc vị trí đã đóng).
+    - Vị trí Closed được hiện thì xếp CUỐI, nhãn có đuôi " (Closed)".
+    - Trùng tên (không phân biệt hoa thường/khoảng trắng) → thêm "[JRF …]" hoặc
+      "[ID …]". Xét trùng trên TOÀN BỘ vị trí, kể cả vị trí đang ẩn, để nhãn
+      không đổi khi bật/tắt hiện vị trí Closed.
+    - `describe(row, title)` (tùy chọn) dựng nhãn từ tên đã phân biệt (vd thêm
+      tên phòng ban); đuôi " (Closed)" luôn gắn cuối.
+    - `rows`: danh sách vị trí có sẵn; bỏ trống thì đọc repo.list_positions()
+      (giữ thứ tự theo tên của nó).
+    """
+    rows = list(repo.list_positions() if rows is None else rows)
+    groups = {}
+    for r in rows:
+        groups.setdefault(" ".join(position_label(r).split()).casefold(), []).append(r)
+    keep = {str(i) for i in keep_ids if i not in (None, "")}
+
+    shown, closed = [], []
+    for r in rows:
+        is_closed = is_position_closed(r)
+        if is_closed and not include_closed and str(r["position_id"]) not in keep:
+            continue
+        title = _distinct_title(
+            r, groups[" ".join(position_label(r).split()).casefold()])
+        label = describe(r, title) if describe else title
+        (closed if is_closed else shown).append(
+            (label + CLOSED_SUFFIX if is_closed else label, r))
+
+    # Chốt chặn cuối: nhãn vẫn trùng (vd hai vị trí cùng tên khác phòng ban mà
+    # tên một cái lại trùng nhãn đã thêm mã) → gắn thêm ID.
+    out, seen = [], set()
+    for label, r in shown + closed:
+        if label in seen:
+            label = f"{label} [ID {r['position_id']}]"
+        seen.add(label)
+        out.append((label, r))
+    return out
+
+
 def load_position_jd(pos):
     """(nội dung JD, mã băm JD) của một vị trí; lỗi thì ném `JdError`.
 

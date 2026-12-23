@@ -130,6 +130,17 @@ class AiScanCvTool(BaseTool):
         return [widgets.button(parent, "Normalize file names", variant="neutral",
                                icon="pencil", command=self._open_rename)]
 
+    @staticmethod
+    def _closed_last_time_note():
+        """Câu báo vị trí dùng lần trước nay đã Closed ("" nếu không phải vậy) —
+        ô Position khi đó để trống chứ không tự chọn vị trí khác."""
+        pos_id = config.load(SECTION, DEFAULTS).get("position_id")
+        pos = repo.get_position(pos_id) if pos_id not in (None, "") else None
+        if pos is None or not cv_screening.is_position_closed(pos):
+            return ""
+        return (f'The position used last time ("{cv_screening.position_label(pos)}") '
+                "is now Closed.\n")
+
     def _open_rename(self):
         RenameConfigDialog(self._page, self.var_folder.get().strip()).exec()
 
@@ -164,6 +175,7 @@ class AiScanCvTool(BaseTool):
             return
         if pos is None:
             self.error("No position selected",
+                       self._closed_last_time_note() +
                        "Please choose a position to pull its JD from.\n\n"
                        "No positions yet? Go to Master Data → Positions "
                        "to add one with a JD file.")

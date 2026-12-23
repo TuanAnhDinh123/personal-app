@@ -20,7 +20,7 @@ from pathlib import Path
 from PySide6.QtCore import QDate, QDateTime, QPoint, QTime, Qt
 from PySide6.QtGui import QCursor, QTextDocument
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QFrame, QHBoxLayout,
+    QApplication, QCheckBox, QFileDialog, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QMenu, QToolTip, QVBoxLayout, QWidget,
 )
 
@@ -223,9 +223,11 @@ def _dept_options():
             for d in repo.list_departments()}
 
 
-def _position_options():
-    return {p["position_title"] or f"#{p['position_id']}": p["position_id"]
-            for p in repo.list_positions()}
+def _position_options(include_closed=False, keep_ids=()):
+    """Nhãn → position_id cho ô chọn vị trí; ẩn Closed, nhãn không trùng
+    (quy tắc ở `cv_screening.position_choices`)."""
+    return {label: p["position_id"] for label, p in
+            cv_screening.position_choices(include_closed, keep_ids)}
 
 
 def _mail_template_options():
@@ -1449,7 +1451,16 @@ class CandidateDbTool(BaseTool):
                               QLineEdit.LeadingPosition)
         self.ent_kw.editingFinished.connect(self._reload)
 
-        self.sel_pos = widgets.FilterSelect("Position")
+        # Vị trí nhiều nhất → gõ được để lọc. Danh sách nạp lại khi bung / khi
+        # bắt đầu gõ để thấy ngay vị trí vừa đóng/mở ở Master Data hay máy khác.
+        self.sel_pos = widgets.FilterSelect("Position", searchable=True)
+        self.sel_pos.set_open_hook(self._refresh_positions)
+        self._pos_opts = {}          # nhãn ô Position → position_id
+        # Ẩn vị trí Closed khỏi ô Position; tick để xem lại. Không lưu: mỗi lần
+        # mở app đều tắt.
+        self.chk_closed = QCheckBox("Show closed")
+        self.chk_closed.setToolTip("Include closed positions in the Position filter")
+        self.chk_closed.toggled.connect(self._on_show_closed)
         self.sel_dept = widgets.FilterSelect("Department")
         self.sel_status = widgets.FilterSelect("Status")
         self.sel_pool = widgets.FilterSelect("Pool")
@@ -1490,19 +1501,20 @@ class CandidateDbTool(BaseTool):
         for w in lower:
             filters.addWidget(w, 1)
         # Stretch hệ số 0: chỗ trống chia cho các ô lọc trước (tới 180px), phần
-        # còn dư mới đẩy Reset sang mép phải.
+        # còn dư mới đẩy ô tick Show closed + Reset sang mép phải.
         filters.addStretch(0)
+        filters.addWidget(self.chk_closed, 0)
         filters.addWidget(widgets.button(None, "Reset", variant="neutral",
                                          icon="eraser", command=self._clear_filters), 0)
         rows.addLayout(filters)
         lay.addLayout(rows)
 
         # Ô lọc HÀNG DƯỚI bằng nhau, tối đa 180px như Employees (để layout tự
-        # giãn thì mỗi ô một cỡ theo option dài nhất). Cho co xuống 90px để năm
-        # ô + Reset vẫn vừa cửa sổ nhỏ nhất (1000px, còn ~630px cho hàng này);
-        # nhãn dài bị cắt thì tooltip hiện đủ.
+        # giãn thì mỗi ô một cỡ theo option dài nhất). Cho co xuống 72px để năm
+        # ô + Show closed + Reset vẫn vừa cửa sổ nhỏ nhất (1000px − sidebar 264
+        # − lề 2×30 = 676px cho trang); nhãn dài bị cắt thì tooltip hiện đủ.
         for w in lower:
-            w.setMinimumWidth(90)
+            w.setMinimumWidth(72)
             w.setMaximumWidth(180)
 
         # Vị trí tuyển dụng là nhãn DÀI NHẤT trong các bộ lọc ("Test Automation
@@ -1553,9 +1565,8 @@ class CandidateDbTool(BaseTool):
     # -------------------------------------------------------------- dữ liệu
     def _reload(self):
         # Nạp lại danh sách vị trí / bộ phận / năm (giữ lựa chọn cũ nếu còn).
-        pos_opts = _position_options()
+        self._refresh_positions()
         dept_opts = _dept_options()
-        self.sel_pos.set_options(pos_opts.keys())
         self.sel_dept.set_options(dept_opts.keys())
         years = repo.list_years()
         self.sel_year.set_options([(str(y), y) for y in years])
@@ -1565,7 +1576,7 @@ class CandidateDbTool(BaseTool):
             self._year_defaulted = True
             self._select_latest_year(years)
 
-        pos_id = pos_opts.get(self.sel_pos.value())
+        pos_id = self._pos_opts.get(self.sel_pos.value())
         dept_id = dept_opts.get(self.sel_dept.value())
         # Ô Batch đi theo Year + Position — nạp lại TRƯỚC khi truy vấn để batch
         # không còn trong danh sách (vừa bỏ tick năm / đổi vị trí) tự bỏ tick.
@@ -1596,11 +1607,39 @@ class CandidateDbTool(BaseTool):
         years = repo.list_years() if years is None else years
         self.sel_year.set_values(years[:1])
 
+    def _refresh_positions(self, keep_selection=True):
+        """Nạp lại danh sách ô Position từ DB (ẩn Closed nếu chưa tick Show
+        closed). Trả về True nếu lựa chọn đang có bị bỏ (về 'tất cả').
+
+        `keep_selection`: vị trí đang chọn vẫn được giữ (kèm đuôi "(Closed)")
+        dù vừa bị đóng ở Master Data / máy khác, để ô Position không lệch với
+        bảng đang lọc. Riêng lúc bỏ tick Show closed thì không giữ.
+        """
+        before = self.sel_pos.value()
+        pid = self._pos_opts.get(before) if before else None
+        keep = [pid] if keep_selection and pid is not None else []
+        self._pos_opts = _position_options(self.chk_closed.isChecked(), keep)
+        self.sel_pos.set_options(self._pos_opts.keys())
+        if keep:
+            # Nhãn có thể đã đổi (vừa đóng → thêm "(Closed)", đổi tên) → chọn lại theo id.
+            self.sel_pos.set_value(next(
+                (lbl for lbl, i in self._pos_opts.items() if i == pid), ""))
+        return self.sel_pos.value() != before
+
+    def _on_show_closed(self, checked):
+        """Bật: thêm vị trí Closed vào ô Position. Tắt khi đang chọn vị trí
+        Closed: ô Position về 'tất cả' và tải lại bảng."""
+        if self._refresh_positions(keep_selection=checked):
+            self._reload()
+
     def _clear_filters(self):
         self.ent_kw.clear()
         for w in (self.sel_pos, self.sel_dept, self.sel_status, self.sel_pool,
                   self.sel_batch):
             w.clear()
+        self.chk_closed.blockSignals(True)     # _reload bên dưới nạp lại ô Position
+        self.chk_closed.setChecked(False)
+        self.chk_closed.blockSignals(False)
         self._select_latest_year()
         self._reload()
 
@@ -2574,7 +2613,10 @@ class CandidateDbTool(BaseTool):
     _APPLICATION_KEYS = ("position_id", "status", "final_status", "applied_at",
                          "phone_screen_date")
 
-    def _candidate_form_specs(self):
+    def _candidate_form_specs(self, keep_position_id=None):
+        """`keep_position_id`: vị trí hiện tại của đơn — vẫn có trong ô chọn (kèm
+        "(Closed)") dù đã đóng, để Save không xóa mất vị trí của đơn."""
+        keep = [keep_position_id] if keep_position_id else []
         return [
             {"kind": "section", "label": "Personal info"},
             {"key": "full_name", "label": "Full name (*)", "kind": "text", "required": True},
@@ -2610,7 +2652,7 @@ class CandidateDbTool(BaseTool):
 
             {"kind": "section", "label": "Application"},
             {"key": "position_id", "label": "Position applied for", "kind": "dropdown",
-             "options": _position_options},
+             "options": lambda: _position_options(keep_ids=keep), "searchable": True},
             {"key": "status", "label": "Status", "kind": "choice",
              "choices": cv_schema.CANDIDATE_STATUS_CHOICES, "allow_empty": True},
             {"key": "final_status", "label": "Result", "kind": "choice",
@@ -2697,7 +2739,7 @@ class CandidateDbTool(BaseTool):
             self._reload()
 
         FormDialog(self._root, "Edit candidate",
-                   self._candidate_form_specs(), current,
+                   self._candidate_form_specs(_get_val(current, "position_id")), current,
                    on_save=_save, on_delete=lambda: self._delete(cid)).run()
 
     def _confirm_duplicate(self, dups) -> bool:
