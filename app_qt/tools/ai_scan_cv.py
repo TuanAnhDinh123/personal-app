@@ -1,35 +1,41 @@
 """Quét CV bằng AI (Gemini) → import thẳng vào bảng Candidates — bản PySide6.
 
-JD dùng để chấm điểm KHÔNG chọn bằng tay nữa: người dùng chọn VỊ TRÍ tuyển dụng,
-tool lấy file JD đã gắn cho vị trí đó (`positions.jd_file_path` — mỗi vị trí
-đúng 1 JD, nhập ở Master Data → Vị trí tuyển dụng).
+JD dùng để chấm điểm KHÔNG chọn bằng tay: người dùng chọn VỊ TRÍ tuyển dụng, tool
+lấy file JD đã gắn cho vị trí đó (`positions.jd_file_path` — mỗi vị trí đúng 1
+JD, nhập ở Master Data → Positions).
 
-Logic gọi Gemini nằm ở app.core.ai_cv_scan. Quét TUẦN TỰ, mỗi CV thành công
-được import thẳng vào DB (hoặc gom vào danh sách trùng nếu khớp email/SĐT một
-ứng viên đã có) và chuyển sang folder '…_da_quet' ngay; gặp lỗi (giới hạn key
-free) thì dừng, lần sau bấm lại sẽ quét tiếp phần còn lại. Ứng viên trùng được
-hỏi lại sau khi quét xong: ghi đè bản ghi cũ, hoặc bỏ qua và xuất ra Excel.
-Luồng nền chạy qua QThread trong ProgressDialog dùng chung.
+Một lượt quét có ba chặng:
+    1. KIỂM TRA TRÙNG trước khi gọi AI (luồng nền, chỉ đọc DB — xem
+       `cv_screening.precheck_files`): file đã chấm cho đúng vị trí này thì bỏ
+       qua; file trùng người trong pool (cùng file, email hoặc SĐT) thì hỏi HR
+       bằng bảng "Already in the pool" — hỏi khi CHƯA giữ khóa DB dùng chung.
+    2. QUÉT tuần tự (giữ khóa DB suốt lượt): mỗi CV xong là lưu + chuyển sang
+       folder '…_scanned' ngay; gặp lỗi (hết hạn mức key free) thì dừng, bấm
+       lại sẽ quét tiếp phần còn lại.
+    3. Trùng CHỈ phát hiện được sau khi AI đọc (CV ảnh scan, email/SĐT AI đọc
+       khác bước kiểm tra): không tự ghi vào ai, cuối lượt hỏi bằng cùng bảng.
+       File chỉ rời thư mục gốc sau khi đã lưu hoặc xuất Excel.
+Logic đọc JD / lưu kết quả dùng chung với Candidate Manager nằm ở
+app.core.cv_screening; gọi Gemini ở app.core.ai_cv_scan.
 """
 import os
 import re
-from datetime import date
 from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QWidget
 
-from app.core import config, cv_repository as repo, cv_schema, settings, shared_db
+from app.core import config, cv_repository as repo, cv_screening, settings, shared_db
 from app.core.ai_cv_scan import (
     _call_gemini, _Cancelled, append_rows_to_excel, done_folder_for,
-    flatten_result, move_to_done, read_jd_file, resolve_done_target,
+    flatten_result, move_to_done, resolve_done_target,
 )
 from app_qt import theme, widgets
 from app_qt.base_tool import BaseTool
+from app_qt.components import pool_dialog
 from app_qt.components.cv_rename import RenameConfigDialog
-from app_qt.components.modal import ModalDialog
+from app_qt.components.pool_dialog import PoolMatchDialog, PositionCombo
 from app_qt.components.progress_dialog import ProgressDialog
-from app_qt.components.table import DataTable
 
 try:
     import openpyxl  # noqa: F401
@@ -40,298 +46,11 @@ except ImportError:
 SECTION = "ai_scan_cv"
 DEFAULTS = {"folder": "", "position_id": None, "extra_prompt": ""}
 
-
-# Dấu "hồ sơ vào app bằng đường quét tự động" — không phải sàn cung cấp CV
-# (xem cv_schema.CANDIDATE_SOURCE_AUTO).
-_SOURCE = cv_schema.CANDIDATE_SOURCE_AUTO
-
-
-def _read_cv_text(path):
-    """Toàn văn CV để lưu vào DB — nguồn cho tìm kiếm & chấm lại sau này.
-
-    Trích bằng thư viện, KHÔNG tốn thêm lượt gọi AI. Đọc hỏng (PDF ảnh scan,
-    file lạ) thì trả về "" — chỉ mất tính năng tìm toàn văn, không chặn luồng.
-    """
-    try:
-        from app.core.cv_scan import _extract_cv_text
-        return _extract_cv_text(Path(path)) or ""
-    except Exception:   # noqa: BLE001 — thiếu text không phải lỗi chặn quét
-        return ""
-
-
-def _num(value):
-    """Chuỗi số/tiền do AI trả ("20,000,000 VND", "3.5 years") → float, hoặc None."""
-    text = re.sub(r"[^\d.]", "", str(value or "").replace(",", ""))
-    try:
-        return float(text) if text else None
-    except ValueError:
-        return None
-
-
-def _dedupe_skills(names):
-    """Bỏ kỹ năng trùng, giữ cách viết xuất hiện trước ("AutoCAD" + "autocad" → 1).
-
-    Chỉ dọn phần chữ hiển thị; bảng `candidate_skills` còn gộp sâu hơn nữa nhờ
-    tra qua danh mục `skills` và các bí danh của nó.
-    """
-    seen, out = set(), []
-    for name in names or []:
-        text = " ".join(str(name).split())
-        key = text.lower()
-        if text and key not in seen:
-            seen.add(key)
-            out.append(text)
-    return out
-
-
-def _candidate_payload(profile, received_at):
-    """Phần `profile` của AI → dict cột bảng `candidates`.
-
-    Chỉ chứa dữ liệu TRUNG TÍNH (không dính JD nào). `experience_as_of` gắn
-    bằng ngày nhận CV để về sau còn biết con số kinh nghiệm này đúng tại thời
-    điểm nào.
-    """
-    salary_text = str(profile.get("expected_salary") or "").strip()
-    available = repo.parse_date(profile.get("available_from"))
-    return {
-        "full_name":        profile.get("name") or "",
-        "email":            profile.get("email") or "",
-        "phone":            profile.get("phone") or "",
-        "date_of_birth":    profile.get("dob") or "",
-        "gender":           profile.get("gender") or "",
-        "address":          profile.get("address") or "",
-        "city":             profile.get("city") or "",
-        "source":           _SOURCE,
-        "current_title":    profile.get("current_title") or "",
-        "industry":         profile.get("industry") or "",
-        "years_experience": _num(profile.get("years_experience")),
-        "experience_as_of": received_at,
-        "education":        profile.get("education") or "",
-        "major":            profile.get("major") or "",
-        "languages":        profile.get("languages") or "",
-        "skills_text":      "; ".join(_dedupe_skills(profile.get("skills"))),
-        "profile_summary":  profile.get("profile_summary") or "",
-        "expected_salary":  _num(salary_text),
-        # Giữ nguyên chữ AI đọc được ("20tr gross", "thương lượng") — con số
-        # bóc ra ở trên có thể mất ngữ cảnh.
-        "salary_note":      salary_text,
-        "available_from":   available.isoformat() if available else "",
-    }
-
-
-def _experience_rows(experiences, received_at):
-    """Phần `experiences` của AI → list dict cột bảng `candidate_experiences`."""
-    rows = []
-    for i, item in enumerate(experiences or []):
-        start = repo.parse_date(item.get("start_date"))
-        if not start:
-            continue          # không có mốc bắt đầu thì không tính được thời gian
-        end = repo.parse_date(item.get("end_date"))
-        rows.append({
-            "company":     item.get("company") or "",
-            "job_title":   item.get("job_title") or "",
-            "industry":    item.get("industry") or "",
-            "start_date":  start.isoformat(),
-            "end_date":    end.isoformat() if end else "",
-            "as_of_date":  received_at,
-            "is_current":  1 if (item.get("is_current") or not end) else 0,
-            "description": item.get("description") or "",
-            "sort_order":  i,
-        })
-    return rows
-
-
-def _save_result(data, position_id, model, extra, jd_hash, candidate_id=None):
-    """Ghi MỘT kết quả quét vào DB — trả về candidate_id.
-
-    `candidate_id` có giá trị = thêm BẢN CV MỚI cho người đã có trong pool (hồ
-    sơ được cập nhật theo bản mới nhất, bản cũ vẫn giữ nguyên); None = tạo ứng
-    viên mới.
-
-    Một lượt quét chạm 6 bảng: candidates · candidate_cvs · candidate_experiences
-    · candidate_skills · applications · candidate_evaluations.
-    """
-    profile = data.get("profile") or {}
-    evaluation = data.get("evaluation") or {}
-    received_at = date.today().isoformat()
-    payload = _candidate_payload(profile, received_at)
-
-    if candidate_id:
-        # Người đã có: chỉ cập nhật những ô AI đọc được, không xóa dữ liệu cũ
-        # bằng chuỗi rỗng (bản CV mới có thể thiếu thông tin bản cũ đã có).
-        repo.update_candidate(candidate_id, {k: v for k, v in payload.items() if v})
-    else:
-        candidate_id = repo.insert_candidate(payload)
-
-    cv_id = repo.add_candidate_cv(candidate_id, {
-        "file_path":   data.get("cv_path") or "",
-        "file_hash":   data.get("file_hash") or "",
-        "received_at": received_at,
-        "batch":       data.get("batch"),
-        "source":      _SOURCE,
-        "cv_text":     data.get("cv_text") or "",
-        "scanned_at":  data.get("scanned_at"),
-        "scan_model":  model,
-        **{k: v for k, v in payload.items() if k in repo.PROFILE_SNAPSHOT_FIELDS},
-    })
-    repo.replace_candidate_experiences(
-        candidate_id, cv_id, _experience_rows(data.get("experiences"), received_at))
-    # Chốt lại số năm kinh nghiệm theo dòng thời gian vừa ghi — con số AI tự
-    # ước lượng chỉ dùng khi CV không nêu được mốc thời gian nào.
-    repo.sync_experience_years(candidate_id, cv_id)
-    repo.replace_candidate_skills(candidate_id, cv_id, _dedupe_skills(profile.get("skills")))
-
-    application_id = repo.ensure_application(candidate_id, position_id, {
-        "cv_id": cv_id, "origin": "Applied", "source": _SOURCE,
-        "status": cv_schema.CANDIDATE_STATUS_DEFAULT,
-    })
-    repo.insert_evaluation({
-        "candidate_id":   candidate_id,
-        "position_id":    position_id,
-        "application_id": application_id,
-        "cv_id":          cv_id,
-        "source":         "CV scan",
-        "ai_score":       evaluation.get("fit_score"),
-        "matched_skills": evaluation.get("matched_skills") or "",
-        "missing_skills": evaluation.get("missing_skills") or "",
-        "summary":        evaluation.get("fit_summary") or "",
-        "strengths":      evaluation.get("strengths") or "",
-        "weaknesses":     evaluation.get("weaknesses") or "",
-        "model":          model,
-        "jd_hash":        jd_hash,
-        "extra_prompt":   extra,
-    })
-    return candidate_id
-
-
-class _DuplicatesDialog(ModalDialog):
-    """Modal xử lý ứng viên trùng sau khi quét AI (khớp email/SĐT với DB).
-
-    `duplicates` = list các tuple (ai_data, existing_row).
-    Trả về "attach" / "separate" / "export" / None (hủy) qua .run().
-    """
-
-    def __init__(self, parent, duplicates):
-        super().__init__(parent, "md")
-        self._result = None
-        card, lay = self.build_shell(f"Already in the pool · {len(duplicates)}")
-
-        desc = QLabel("These CVs belong to people who already share an email or "
-                      "phone with someone in the talent pool:")
-        desc.setObjectName("DialogMsg")
-        desc.setWordWrap(True)
-        lay.addWidget(desc)
-
-        rows = []
-        for data, existing in duplicates:
-            flat = flatten_result(data)
-            rows.append({
-                "full_name": flat.get("name", ""),
-                "email": flat.get("email", ""),
-                "phone": flat.get("phone", ""),
-                "existing": f"#{existing['candidate_id']} {existing['full_name'] or ''}",
-            })
-        table = DataTable([
-            ("full_name", "From this CV", 190),
-            ("email", "Email", 200),
-            ("phone", "Phone", 110),
-            ("existing", "Already in pool", 190),
-        ])
-        table.set_rows(rows)
-        table.setMinimumHeight(min(320, self.modal_h))
-        lay.addWidget(table, 1)
-        self.set_grow_region(table)
-
-        hint = QLabel(
-            "Adding a new CV version keeps every earlier CV, AI assessment and "
-            "contact history, and refreshes the profile from this newer CV — "
-            "that is normally what you want when someone reapplies. Create "
-            "separate candidates only if these are genuinely different people.")
-        hint.setObjectName("Hint")
-        hint.setWordWrap(True)
-        lay.addWidget(hint)
-
-        foot = QHBoxLayout()
-        foot.addWidget(widgets.button(card, "Add as new CV version", variant="success",
-                                      icon="check",
-                                      command=lambda: self._choose("attach")))
-        foot.addWidget(widgets.button(card, "Create separate candidates",
-                                      variant="primary", icon="plus",
-                                      command=lambda: self._choose("separate")))
-        foot.addWidget(widgets.button(card, "Skip · export to Excel", variant="warning",
-                                      icon="save",
-                                      command=lambda: self._choose("export")))
-        foot.addWidget(widgets.button(card, "Cancel", variant="neutral", icon="x",
-                                      command=self.reject))
-        foot.addStretch(1)
-        lay.addLayout(foot)
-
-    def _choose(self, value):
-        self._result = value
-        self.accept()
-
-    def run(self):
-        self.exec()
-        return self._result
-
-
-class _PositionCombo(widgets.ComboBox):
-    """Ô chọn VỊ TRÍ tuyển dụng — file JD lấy theo vị trí (positions.jd_file_path).
-
-    Danh sách nạp lại từ DB mỗi lần bấm mở, nên vị trí/JD vừa thêm ở trang
-    "Vị trí tuyển dụng" là thấy ngay, không cần mở lại tool.
-    """
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._rows = {}          # nhãn hiển thị → sqlite3.Row của vị trí
-        self.on_open = self.reload   # hook của widgets.ComboBox: nạp lại khi bung
-        self.reload()
-
-    @staticmethod
-    def _label(row):
-        """'Backend Dev · IT' (thêm '⚠ no JD file' nếu vị trí chưa gắn JD).
-
-        KHÔNG kèm tên file JD: Qt lấy bề rộng tối thiểu của combo theo option
-        DÀI NHẤT, nên một nhãn dài đẩy cả trang rộng ra — nội dung tràn khỏi
-        thẻ và sinh thanh cuộn ngang. Nhãn gọn cũng là quy ước chung của các
-        màn khác (xem candidate_db._position_options).
-        """
-        title = (row["position_title"] or f"#{row['position_id']}").strip()
-        dept = (row["department_name"] or "").strip()
-        left = f"{title} · {dept}" if dept else title
-        return left if (row["jd_file_path"] or "").strip() else f"{left}  —  ⚠ no JD file"
-
-    def reload(self):
-        keep = self.currentText()
-        try:
-            rows = repo.list_positions()
-        except Exception:   # noqa: BLE001 — DB lỗi/chưa có: để list rỗng, báo khi chạy
-            rows = []
-        self._rows = {self._label(r): r for r in rows}
-        self.blockSignals(True)
-        self.clear()
-        self.addItems(list(self._rows))
-        self.blockSignals(False)
-        self.select_text(keep)
-
-    def select_text(self, text):
-        i = self.findText(text) if text else -1
-        if i >= 0:
-            self.setCurrentIndex(i)
-
-    def select_position(self, pos_id):
-        """Chọn lại vị trí theo id (dùng khi mở tool: nhớ lựa chọn lần trước)."""
-        if pos_id in (None, ""):
-            return
-        for label, row in self._rows.items():
-            if str(row["position_id"]) == str(pos_id):
-                self.select_text(label)
-                return
-
-    def current_row(self):
-        """sqlite3.Row của vị trí đang chọn (None nếu chưa chọn / danh sách rỗng)."""
-        return self._rows.get(self.currentText())
+# Việc phải làm với từng file sau khi HR đã trả lời bảng cảnh báo.
+_DO_NEW = "new"            # quét, lưu thành ứng viên mới (trừ khi AI đọc ra người đã có)
+_DO_SEPARATE = "separate"  # quét, lưu thành ứng viên mới dù trùng liên hệ
+_DO_SCREEN = "screen"      # quét, thêm vào người đã có trong pool
+_DO_SCANNED = "scanned"    # không quét: đã chấm cho vị trí này → chỉ chuyển folder
 
 
 class AiScanCvTool(BaseTool):
@@ -374,7 +93,7 @@ class AiScanCvTool(BaseTool):
         widgets.section_label(parent, "Position")
         repo.init_db()
         block, v = widgets._field_block(parent, "Choose a position (JD comes from the position)")
-        self.cbo_pos = _PositionCombo(block)
+        self.cbo_pos = PositionCombo(block)
         v.addWidget(self.cbo_pos)
         self.cbo_pos.select_position(cfg["position_id"])
         widgets.hint(parent, "The AI reads this position's JD to score each CV's fit. "
@@ -385,6 +104,9 @@ class AiScanCvTool(BaseTool):
             parent, "e.g. prefer English speakers, at least 2 years' experience…",
             value=cfg["extra_prompt"], height=7)
 
+        widgets.hint(parent, "Before calling the AI, each CV is checked against the "
+                             "talent pool: people already in the pool are shown with "
+                             "their application history so you can decide what to do.")
         widgets.hint(parent, "Each CV that scans successfully is imported into the Candidates "
                              "database and moved to a '…_scanned' folder, so if it stops "
                              "midway you can click again to continue with the rest.")
@@ -416,10 +138,7 @@ class AiScanCvTool(BaseTool):
 
         folder = self.var_folder.get().strip()
         extra = self.extra_box.get()
-        # Vị trí đang chọn → file JD của vị trí đó (positions.jd_file_path).
         pos = self.cbo_pos.current_row()
-        pos_title = (pos["position_title"] or f"#{pos['position_id']}").strip() if pos else ""
-        jd_file = (pos["jd_file_path"] or "").strip() if pos else ""
 
         gen = settings.load()
         api_key = gen.get("api_key", "").strip()
@@ -437,30 +156,10 @@ class AiScanCvTool(BaseTool):
                        "No positions yet? Go to Master Data → Positions "
                        "to add one with a JD file.")
             return
-        if not jd_file:
-            self.error("Position has no JD",
-                       f'The position "{pos_title}" has no JD file attached.\n\n'
-                       "Go to Master Data → Positions, edit this position and "
-                       "choose a JD file (PDF/DOCX/TXT).")
-            return
-        if not os.path.isfile(jd_file):
-            self.error("JD file not found",
-                       f'The JD file for "{pos_title}" is no longer at the saved path:\n'
-                       f"{jd_file}\n\nIt may have been moved/renamed — go to "
-                       "Master Data → Positions to re-select it.")
-            return
-
-        # Đọc nội dung JD từ file.
         try:
-            jd = read_jd_file(jd_file)
-        except Exception as exc:
-            self.error("Can't read JD",
-                       f"Error reading the JD file for \"{pos_title}\":\n{jd_file}\n\n{exc}")
-            return
-        if not jd.strip():
-            self.error("Empty JD",
-                       f'The JD file for "{pos_title}" has no text '
-                       f"(scanned-image PDF?):\n{jd_file}")
+            jd, jd_hash = cv_screening.load_position_jd(pos)
+        except cv_screening.JdError as exc:
+            self.error(exc.title, exc.message)
             return
 
         files = sorted(p for p in Path(folder).iterdir()
@@ -477,50 +176,164 @@ class AiScanCvTool(BaseTool):
         saved.update({"folder": folder,
                       "position_id": pos["position_id"], "extra_prompt": extra})
         config.save(SECTION, saved)
-        self._scan(files, api_key, model, jd, extra, pos["position_id"], folder, pos_title)
 
-    def _scan(self, files, api_key, model, jd, extra, position_id, folder, pos_title=""):
-        total = len(files)
-        done_dir = done_folder_for(folder)
-        # Băm nội dung JD → lưu kèm mỗi lượt chấm, sau này JD sửa thì biết ngay
-        # điểm cũ đã không còn khớp bản JD hiện hành.
-        jd_hash = repo.text_hash(jd)
         # 'batch' = SỐ bóc ra từ tên thư mục chứa CV (vd "batch1" → 1). Không có
         # số trong tên → để trống.
         m = re.search(r"\d+", os.path.basename(os.path.normpath(folder)))
-        batch = int(m.group()) if m else None
+        self._job = {
+            "api_key": api_key, "model": model, "jd": jd, "jd_hash": jd_hash,
+            "extra": extra, "position_id": pos["position_id"],
+            "pos_title": cv_screening.position_label(pos),
+            "folder": folder, "done_dir": done_folder_for(folder),
+            "batch": int(m.group()) if m else None,
+        }
+        self._precheck(files)
 
-        def job(ctx):
+    # ------------------------------------------- chặng 1: kiểm tra trùng pool
+    def _precheck(self, files):
+        """Băm + đọc text + so pool cho từng PDF ở luồng nền (không giữ khóa DB)."""
+        job = self._job
+
+        def work(ctx):
+            return cv_screening.precheck_files(files, job["position_id"], ctx)
+
+        def on_finish(dlg, result):
+            if result["cancelled"]:
+                dlg.set_final_status("Cancelled — nothing was scanned or changed.")
+                return
+            dlg.close()
+            self._after_precheck(result["plans"])
+
+        dlg = ProgressDialog(self._page, "Checking CVs against the talent pool…",
+                             total=len(files),
+                             subtitle=f"{len(files)} CVs · position: {job['pos_title']}")
+        dlg.start(work, on_finish)
+
+    def _after_precheck(self, plans):
+        """Hỏi HR về các file trùng pool (nếu có), rồi bắt đầu quét."""
+        pool = [p for p in plans if p["kind"] == cv_screening.KIND_POOL]
+        if pool:
+            answers = self._ask_pool(pool)
+            if answers is None:
+                self.info("Scan cancelled",
+                          "Nothing was scanned and nothing changed — every CV is "
+                          "still in the original folder.")
+                return
+            for plan, (action, cid) in zip(pool, answers):
+                plan["action"], plan["candidate_id"] = action, cid
+
+        work, kept = [], []
+        for plan in plans:
+            if plan["kind"] == cv_screening.KIND_SCANNED:
+                plan["do"] = _DO_SCANNED
+            elif plan["kind"] == cv_screening.KIND_NEW:
+                plan["do"] = _DO_NEW
+            elif plan["action"] == pool_dialog.SCREEN:
+                plan["do"] = _DO_SCREEN
+            elif plan["action"] == pool_dialog.SEPARATE:
+                plan["do"] = _DO_SEPARATE
+            else:
+                kept.append(plan["name"])        # Skip: file ở lại thư mục gốc
+                continue
+            work.append(plan)
+        if not work:
+            self.info("Nothing to scan",
+                      "Every CV was skipped — they're still in the original folder.")
+            return
+        self._scan(work, kept)
+
+    def _pool_notes(self, candidate_ids):
+        """{candidate_id: dòng cảnh báo vàng} — đơn ở vị trí đang quét sẽ ra sao."""
+        job = self._job
+        notes = {}
+        for cid in candidate_ids:
+            app = repo.open_application(cid, job["position_id"])
+            if app is not None:
+                notes[cid] = (f"Already has an open application for {job['pos_title']} "
+                              f"({app['status'] or 'no status'}) — screening adds a new "
+                              "AI score to it; no new application is created.")
+        return notes
+
+    def _pool_entries(self, items, allow_export=False):
+        """Mục của bảng cảnh báo từ [(plan, data AI hoặc None, matches)]."""
+        ids = {row["candidate_id"] for _p, _d, matches in items for row, _r in matches}
+        history = repo.application_history(ids)
+        notes = self._pool_notes(ids)
+        entries = []
+        for plan, data, matches in items:
+            if data is not None:
+                sub = "Read by the AI: " + _ai_summary(data)
+            else:
+                bits = [b for b in (plan["email"], plan["phone"]) if b]
+                sub = ("Found in this CV: " + " · ".join(bits)) if bits else ""
+            allowed = {pool_dialog.SCREEN, pool_dialog.SKIP}
+            if plan["same_file_cv"] is None:
+                allowed.add(pool_dialog.SEPARATE)
+            if allow_export:
+                allowed.add(pool_dialog.EXPORT)
+            entries.append({
+                "label": plan["name"], "sub": sub, "matches": matches,
+                "history": history, "allowed": allowed, "notes": notes,
+            })
+        return entries
+
+    def _ask_pool(self, pool):
+        """Bảng cảnh báo TRƯỚC khi gọi AI → [(action, candidate_id)] hoặc None."""
+        job = self._job
+        entries = self._pool_entries([(p, None, p["matches"]) for p in pool])
+        return PoolMatchDialog(
+            self._page, f"Already in the pool · {len(pool)}",
+            f"These CVs match people already in the talent pool. Nothing has been "
+            f"sent to the AI yet — choose what to do with each before scanning for "
+            f"{job['pos_title']}.",
+            entries, f"Screen & add to {job['pos_title']}",
+            hint="Screen & add keeps every earlier application, interview and AI "
+                 "score. The same CV file reuses the stored CV; a different file is "
+                 "added as a new CV version. Skip leaves the file in the folder. "
+                 "Cancel stops the whole scan.").run()
+
+    # ------------------------------------------------------- chặng 2: quét AI
+    def _scan(self, work, kept):
+        job = self._job
+        total = len(work)
+        done_dir = job["done_dir"]
+
+        def run(ctx):
             # Giữ khóa ghi của DB dùng chung SUỐT lượt quét: máy kia đang ghi
             # thì báo ngay (trước khi tốn lượt gọi AI nào), và giữa hai CV —
             # mỗi lượt gọi AI có thể lâu hơn ân hạn — khóa không bị nhả mất.
             with shared_db.session("a CV scan"):
                 return scan_all(ctx)
 
+        def move(ctx, p, target=None):
+            try:
+                move_to_done(p, done_dir, target=target)
+            except Exception as exc:   # noqa: BLE001 — đã lưu rồi, chỉ báo
+                ctx.log(f"⚠ Processed but couldn't move {p.name}: {exc}")
+
         def scan_all(ctx):
-            # Quét TUẦN TỰ; mỗi CV thành công được import thẳng vào DB (hoặc gom
-            # vào danh sách trùng) + chuyển sang folder 'đã quét' NGAY, nên khi
-            # gặp lỗi (giới hạn key free) có thể DỪNG mà không mất tiến độ — lần
-            # sau bấm lại sẽ quét tiếp phần còn lại.
-            done, duplicates, errors, skipped = [], [], [], []
-            stopped_at = None
-            cancelled = False
-            for i, p in enumerate(files, start=1):
+            res = {"saved": [], "late": [], "errors": [], "skipped": [],
+                   "stopped_at": None, "cancelled": False}
+            for i, plan in enumerate(work, start=1):
                 if ctx.cancelled:
-                    cancelled = True
+                    res["cancelled"] = True
                     break
+                p = plan["path"]
                 ctx.status(f"({i}/{total}) {p.name}")
 
-                # Cùng một file CV (kể cả đã đổi tên) từng quét rồi thì bỏ qua
-                # ngay — không tốn thêm một lượt gọi AI nào.
-                digest = repo.file_hash(p)
-                if digest and repo.find_cv_by_hash(digest) is not None:
+                if plan["do"] == _DO_SCANNED:
+                    ctx.log(f"⏭ {p.name} — already scored for {job['pos_title']}.")
+                    res["skipped"].append(p.name)
+                    move(ctx, p)
+                    ctx.step()
+                    continue
+                # Hai file giống hệt nhau trong cùng thư mục: file sau trùng bản
+                # CV file trước vừa lưu → bỏ qua, không tốn lượt gọi AI.
+                if (plan["do"] != _DO_SCREEN and plan["digest"]
+                        and repo.find_cv_by_hash(plan["digest"]) is not None):
                     ctx.log(f"⏭ {p.name} — this exact CV was already scanned.")
-                    skipped.append(p.name)
-                    try:
-                        move_to_done(p, done_dir)
-                    except Exception as exc:
-                        ctx.log(f"⚠ Couldn't move {p.name}: {exc}")
+                    res["skipped"].append(p.name)
+                    move(ctx, p)
                     ctx.step()
                     continue
 
@@ -528,143 +341,217 @@ class AiScanCvTool(BaseTool):
                     ctx.log(f"… {name}: {reason} — retry {attempt} in {wait}s")
 
                 try:
-                    data = _call_gemini(api_key, model, jd, p.read_bytes(),
-                                        on_retry=on_retry, extra=extra,
+                    data = _call_gemini(job["api_key"], job["model"], job["jd"],
+                                        p.read_bytes(), on_retry=on_retry,
+                                        extra=job["extra"],
                                         should_cancel=lambda: ctx.cancelled)
                 except _Cancelled:
                     # Bấm Hủy giữa chừng — CV này CHƯA xong, để lại cho lần sau.
                     ctx.log(f"✋ Cancelled while processing {p.name} (not saved).")
-                    cancelled = True
+                    res["cancelled"] = True
                     break
                 except Exception as exc:
                     # Lỗi (thường là hết hạn mức) → DỪNG ngay tại đây.
-                    errors.append(f"{p.name}: {exc}")
+                    res["errors"].append(f"{p.name}: {exc}")
                     ctx.log(f"⛔ Stopped at {p.name}: {exc}")
-                    stopped_at = p.name
+                    res["stopped_at"] = p.name
                     break
 
-                data["file"] = p.name
-                data["batch"] = batch
-                data["file_hash"] = digest
-                data["scanned_at"] = repo.now_text()
-                data["cv_text"] = _read_cv_text(p)
+                data.update({"file": p.name, "batch": job["batch"],
+                             "file_hash": plan["digest"],
+                             "scanned_at": repo.now_text(),
+                             "cv_text": plan["text"]})
                 # Tính TRƯỚC nơi file CV sẽ nằm sau khi quét (folder '…_scanned')
-                # để ghi luôn đường dẫn đầy đủ vào DB — lúc sau không cần hỏi lại
-                # thư mục CV nữa.
+                # để ghi luôn đường dẫn đầy đủ vào DB.
                 target = resolve_done_target(p, done_dir)
                 data["cv_path"] = str(target)
-                profile = data.get("profile") or {}
+                score = (data.get("evaluation") or {}).get("fit_score", "?")
 
                 try:
-                    existing = repo.find_duplicates(profile.get("email"),
-                                                    profile.get("phone"))
+                    if plan["do"] == _DO_NEW:
+                        profile = data.get("profile") or {}
+                        matches = repo.match_contacts(profile.get("email"),
+                                                      profile.get("phone"))
+                        if matches:
+                            # AI đọc ra người đã có → KHÔNG tự ghi vào ai, hỏi
+                            # cuối lượt; file ở lại thư mục gốc tới lúc đó.
+                            res["late"].append((plan, data, matches))
+                            ctx.log(f"⚠ {p.name} — looks like someone already in "
+                                    "the pool; you'll be asked at the end.")
+                            ctx.step()
+                            continue
+                        cv_screening.save_scan_result(
+                            data, job["position_id"], job["model"], job["extra"],
+                            job["jd_hash"])
+                    elif plan["do"] == _DO_SEPARATE:
+                        cv_screening.save_scan_result(
+                            data, job["position_id"], job["model"], job["extra"],
+                            job["jd_hash"])
+                    elif plan["same_file_cv"] is not None:
+                        # Cùng file đã lưu: dùng lại bản CV cũ, không đụng hồ sơ.
+                        cv_screening.save_screening(
+                            plan["candidate_id"], job["position_id"],
+                            plan["same_file_cv"]["cv_id"], data.get("evaluation"),
+                            job["model"], job["jd_hash"], job["extra"],
+                            application_source=cv_screening.SOURCE_AUTO)
+                    else:
+                        # File khác của người đã có → thêm bản CV mới.
+                        cv_screening.save_scan_result(
+                            data, job["position_id"], job["model"], job["extra"],
+                            job["jd_hash"], candidate_id=plan["candidate_id"])
                 except Exception as exc:
-                    errors.append(f"{p.name}: {exc}")
-                    ctx.log(f"⛔ DB error while checking the pool: {exc}")
-                    stopped_at = p.name
+                    res["errors"].append(f"{p.name}: {exc}")
+                    ctx.log(f"⛔ DB write error: {exc}")
+                    res["stopped_at"] = p.name
                     break
 
-                if existing:
-                    # Đã có người này trong pool → CHƯA ghi, gom lại để hỏi cuối
-                    # lượt: thêm bản CV mới cho họ, hay tạo hồ sơ riêng.
-                    duplicates.append((data, existing[0]))
-                    ctx.log(f"⚠ {p.name} — already in the pool as "
-                            f"#{existing[0]['candidate_id']}")
-                else:
-                    try:
-                        _save_result(data, position_id, model, extra, jd_hash)
-                    except Exception as exc:
-                        errors.append(f"{p.name}: {exc}")
-                        ctx.log(f"⛔ DB write error: {exc}")
-                        stopped_at = p.name
-                        break
-                    score = (data.get("evaluation") or {}).get("fit_score", "?")
-                    ctx.log(f"✅ {p.name} — score {score}")
-
-                try:
-                    move_to_done(p, done_dir, target=target)
-                except Exception as exc:
-                    ctx.log(f"⚠ Processed but couldn't move {p.name}: {exc}")
-                done.append(p.name)
+                verb = "added to the pool record" if plan["do"] == _DO_SCREEN else "saved"
+                ctx.log(f"✅ {p.name} — score {score} ({verb})")
+                move(ctx, p, target)
+                res["saved"].append(p.name)
                 ctx.step()
-            return done, duplicates, errors, stopped_at, cancelled, skipped
+            return res
 
-        def on_finish(dlg, result):
-            done, duplicates, errors, stopped_at, cancelled, skipped = result
-            added = len(done) - len(duplicates)
-            remaining = total - len(done) - len(skipped)
+        def on_finish(dlg, res):
+            saved, late, skipped = res["saved"], res["late"], res["skipped"]
+            handled = len(saved) + len(late) + len(skipped)
+            remaining = total - handled
+            if kept:
+                dlg.log(f"\n↩ Left {len(kept)} skipped CV(s) in the original folder.")
             if skipped:
-                dlg.log(f"\n⏭ Skipped {len(skipped)} CV(s) already scanned before.")
-            if done:
-                dlg.log(f"\n✅ Imported {added} candidate(s) into the database.")
-                if duplicates:
-                    dlg.log(f"⚠ {len(duplicates)} CV(s) belong to people already in "
-                            "the pool — you'll be asked how to handle them next.")
+                dlg.log(f"⏭ Skipped {len(skipped)} CV(s) already scanned before.")
+            if saved:
+                dlg.log(f"\n✅ Saved {len(saved)} CV(s) to the database.")
                 dlg.log(f"📂 Scanned CVs moved to:\n{done_dir}")
-            if stopped_at:
+            if late:
+                dlg.log(f"⚠ {len(late)} CV(s) belong to people already in the pool "
+                        "— you'll be asked how to handle them next.")
+            if res["stopped_at"]:
                 dlg.set_final_status(
-                    f"Stopped on error — scanned {len(done)}/{total}, {remaining} left.")
-                dlg.log(f"\n⛔ Stopped at: {stopped_at}")
+                    f"Stopped on error — processed {handled}/{total}, {remaining} left.")
+                dlg.log(f"\n⛔ Stopped at: {res['stopped_at']}")
                 dlg.log("👉 Wait a moment, then click 'Scan CVs with AI' "
                         "to continue with the remaining CVs.")
-            elif cancelled:
+            elif res["cancelled"]:
                 dlg.set_final_status(
-                    f"Cancelled — scanned {len(done)}/{total}, {remaining} left.")
-                dlg.log("\n✋ Cancelled. Scanned CVs were saved and moved "
-                        "to the '…_scanned' folder.")
+                    f"Cancelled — processed {handled}/{total}, {remaining} left.")
+                dlg.log("\n✋ Cancelled. Saved CVs were moved to the '…_scanned' folder.")
                 if remaining:
                     dlg.log("👉 Click 'Scan CVs with AI' to continue with the rest.")
-            elif not done:
+            elif not handled:
                 dlg.set_final_status("No CVs were processed.")
             else:
-                dlg.set_final_status(f"Done — {len(done)}/{total} CVs processed.")
-            if duplicates:
-                self._handle_duplicates(duplicates, position_id, model, extra, jd_hash)
+                dlg.set_final_status(f"Done — {handled}/{total} CVs processed.")
+            if late:
+                self._handle_late(late)
 
-        subtitle = f"Scanning {total} CVs with {model}"
-        if pos_title:
-            subtitle += f" · position JD: {pos_title}"
+        subtitle = f"Scanning {total} CVs with {job['model']} · position JD: {job['pos_title']}"
         dlg = ProgressDialog(self._page, "Scanning CVs with AI…", total=total,
                              subtitle=subtitle)
-        dlg.start(job, on_finish)
+        dlg.start(run, on_finish)
 
-    # -------------------------------------------- xử lý ứng viên trùng sau khi quét
-    def _handle_duplicates(self, duplicates, position_id, model, extra, jd_hash):
-        choice = _DuplicatesDialog(self._page, duplicates).run()
-        if choice in ("attach", "separate"):
-            failed = []
-            for data, existing in duplicates:
-                cid = existing["candidate_id"] if choice == "attach" else None
-                try:
-                    _save_result(data, position_id, model, extra, jd_hash, cid)
-                except Exception as exc:   # noqa: BLE001 — gom lỗi báo một lần
-                    who = (data.get("profile") or {}).get("name") or "(no name)"
-                    failed.append(f"{who} — {exc}")
-            saved = len(duplicates) - len(failed)
-            if failed:
-                self.error("Some CVs weren't saved",
-                           f"Saved {saved}/{len(duplicates)}.\n\n• " + "\n• ".join(failed))
-            elif choice == "attach":
-                self.info("Pool updated",
-                          f"Added a new CV version to {saved} existing candidate(s). "
-                          "Their earlier CVs and assessments are unchanged.")
-            else:
-                self.info("Added", f"Created {saved} separate candidate(s).")
-        elif choice == "export":
-            path, _ = QFileDialog.getSaveFileName(
-                self._page, "Save these candidates to Excel",
-                "Duplicate_candidates.xlsx", "Excel (*.xlsx)")
-            if not path:
-                self.info("Not saved", "Export cancelled — these results "
-                                       "weren't saved anywhere.")
-                return
-            if not path.lower().endswith(".xlsx"):
-                path += ".xlsx"
+    # ------------------------------------ chặng 3: trùng chỉ thấy sau khi AI đọc
+    def _handle_late(self, late):
+        """Hỏi về các CV AI đọc ra là người đã có, dùng lại kết quả AI sẵn có.
+
+        Không ghi gì cho tới khi HR chọn. File chỉ chuyển sang '…_scanned' sau
+        khi đã lưu hoặc xuất Excel; Skip/Cancel thì file ở lại thư mục gốc.
+        """
+        job = self._job
+        answers = PoolMatchDialog(
+            self._page, f"Already in the pool · {len(late)}",
+            "The AI read these CVs as people already in the talent pool (scanned-"
+            "image CV, or contact details the first check couldn't read). Nothing "
+            "has been saved for them yet.",
+            self._pool_entries(late, allow_export=True),
+            f"Screen & add to {job['pos_title']}",
+            hint="Screen & add attaches the CV as a new version of that person and "
+                 "keeps their earlier applications and scores. Skip or Cancel leaves "
+                 "the files in the original folder.").run()
+        if answers is None:
+            self.info("Not saved",
+                      "These CVs weren't saved — they're still in the original "
+                      "folder. Scan again to be asked again.")
+            return
+
+        to_save, to_export = [], []
+        for (plan, data, _m), (action, cid) in zip(late, answers):
+            if action in (pool_dialog.SCREEN, pool_dialog.SEPARATE):
+                to_save.append((plan, data, cid if action == pool_dialog.SCREEN else None))
+            elif action == pool_dialog.EXPORT:
+                to_export.append((plan, data))
+
+        lines, failed = [], []
+        if to_save:
+            saved = self._save_late(to_save, failed)
+            if saved:
+                lines.append(f"Saved {saved} CV(s) to the database.")
+        if to_export:
+            exported = self._export_late(to_export, failed)
+            if exported:
+                lines.append(f"Exported {exported} CV(s) to Excel (not saved to the database).")
+        if failed:
+            self.error("Some CVs weren't handled",
+                       "\n".join(lines + ["", "Not done (files stay in the original "
+                                              "folder):"] + [f"• {f}" for f in failed]))
+        elif lines:
+            self.info("Done", "\n".join(lines))
+
+    def _save_late(self, items, failed):
+        """Lưu các CV trùng muộn HR đã chọn lưu; trả về số CV đã lưu."""
+        job = self._job
+        saved = 0
+        try:
+            with shared_db.session("a CV scan"):
+                for plan, data, cid in items:
+                    p = plan["path"]
+                    # Tính lại đích: tên dự kiến lúc quét có thể đã bị file khác chiếm.
+                    target = resolve_done_target(p, job["done_dir"])
+                    data["cv_path"] = str(target)
+                    try:
+                        cv_screening.save_scan_result(
+                            data, job["position_id"], job["model"], job["extra"],
+                            job["jd_hash"], candidate_id=cid)
+                    except Exception as exc:   # noqa: BLE001 — gom lỗi báo một lần
+                        failed.append(f"{p.name} — {exc}")
+                        continue
+                    saved += 1
+                    try:
+                        move_to_done(p, job["done_dir"], target=target)
+                    except Exception as exc:   # noqa: BLE001 — đã lưu, chỉ báo
+                        failed.append(f"{p.name} — saved, but couldn't move the file: {exc}")
+        except repo.WriteBlockedError as exc:
+            failed.extend(f"{plan['path'].name} — {exc}" for plan, _d, _c in items[saved:])
+        return saved
+
+    def _export_late(self, items, failed):
+        """Xuất các CV HR chọn "Export to Excel only"; trả về số CV đã xuất."""
+        path, _ = QFileDialog.getSaveFileName(
+            self._page, "Save these candidates to Excel",
+            "Duplicate_candidates.xlsx", "Excel (*.xlsx)")
+        if not path:
+            failed.extend(f"{plan['name']} — export cancelled" for plan, _d in items)
+            return 0
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
+        try:
+            append_rows_to_excel([flatten_result(d) for _p, d in items], path)
+        except Exception as exc:   # noqa: BLE001
+            failed.extend(f"{plan['name']} — Excel export error: {exc}" for plan, _d in items)
+            return 0
+        for plan, _d in items:
             try:
-                append_rows_to_excel([flatten_result(d) for d, _existing in duplicates],
-                                     path)
-            except Exception as exc:
-                self.error("Excel export error", str(exc))
-                return
-            self.info("Exported",
-                      f"Saved {len(duplicates)} candidate(s) to:\n{path}")
+                move_to_done(plan["path"], self._job["done_dir"])
+            except Exception as exc:   # noqa: BLE001 — đã xuất, chỉ báo
+                failed.append(f"{plan['name']} — exported, but couldn't move the file: {exc}")
+        return len(items)
+
+
+def _ai_summary(data):
+    """'Nguyễn Văn A · a@b.com · 0912… · score 78' — tóm tắt kết quả AI cho bảng cảnh báo."""
+    flat = flatten_result(data)
+    bits = [str(flat.get(k) or "").strip() for k in ("name", "email", "phone")]
+    score = str(flat.get("fit_score") or "").strip()
+    if score:
+        bits.append(f"score {score}")
+    return " · ".join(b for b in bits if b)

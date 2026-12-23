@@ -15,6 +15,7 @@ trí chỉ TRỎ tới 3 mẫu, tương ứng 3 vòng phỏng vấn (cv_schema.I
 import os
 import re
 import unicodedata
+from pathlib import Path
 
 from PySide6.QtCore import QDate, QDateTime, QPoint, QTime, Qt
 from PySide6.QtGui import QCursor, QTextDocument
@@ -26,13 +27,19 @@ from PySide6.QtWidgets import (
 from app.core import candidate_export
 from app.core import cv_repository as repo
 from app.core import cv_schema
+from app.core import cv_screening
 from app.core import outlook
+from app.core import settings
+from app.core import shared_db
+from app.core.ai_cv_scan import _call_gemini, _Cancelled
 from app_qt import dialogs, theme, widgets
 from app_qt.base_tool import BaseTool
+from app_qt.components import pool_dialog
 from app_qt.components.crud_panel import CrudTablePanel
 from app_qt.components.dialog_base import build_dialog_shell
 from app_qt.components.form_dialog import FormDialog
 from app_qt.components.modal import ModalDialog
+from app_qt.components.progress_dialog import ProgressDialog
 from app_qt.components.table import DataTable
 
 try:
@@ -56,6 +63,7 @@ CAND_COL_WIDTHS = {
     "email":           210,
     "phone":           120,
     "position_title":  120,
+    "application_count": 95,
     "ai_score":        60,
     "cv_file_path":    150,
     "source":          110,
@@ -95,8 +103,9 @@ def _years_cell(value):
 
 
 # Cột bảng ỨNG VIÊN: (khóa, tiêu đề, rộng, canh lề[, formatter]).
-# `status` / `position_title` / `ai_score` lấy từ ĐƠN ỨNG TUYỂN MỚI NHẤT và
-# lượt AI chấm mới nhất của đơn đó (xem cv_repository._CANDIDATE_SELECT).
+# `status` / `position_title` / `ai_score` lấy từ ĐƠN ĐANG HIỆN của dòng — đơn
+# mới nhất khớp bộ lọc Position/Department/Status — và lượt AI chấm của đơn đó
+# (xem cv_repository.search_candidates). "Applications" = tổng số đơn của người đó.
 _CAND_COLUMNS = [
     ("candidate_id",     "ID",            _W["candidate_id"],     "center"),
     ("full_name",        "Full name",     _W["full_name"],        "w"),
@@ -105,6 +114,7 @@ _CAND_COLUMNS = [
     ("email",            "Email",         _W["email"],            "w"),
     ("phone",            "Phone",         _W["phone"],            "w"),
     ("position_title",   "Applied for",   _W["position_title"],   "w"),
+    ("application_count", "Applications", _W["application_count"], "center"),
     ("status",           "Status",        _W["status"],           "center"),
     ("final_status",     "Result",        _W["final_status"],     "center"),
     ("ai_score",         "Score",         _W["ai_score"],         "center",
@@ -815,8 +825,8 @@ class _CandidateDetailDialog(ModalDialog):
     """Modal lớn xem chi tiết các ứng viên đang tick.
 
     Mỗi ứng viên là một thẻ gồm 5 khối, đọc từ trên xuống là đủ hiểu hồ sơ:
-        hồ sơ nghề nghiệp → LỊCH SỬ AI CHẤM (mọi lượt, không chỉ lượt cuối)
-        → các vòng phỏng vấn kèm nhận xét → lịch sử liên hệ → các đơn ứng tuyển.
+        hồ sơ nghề nghiệp → các đơn ứng tuyển → LỊCH SỬ AI CHẤM (mọi lượt,
+        không chỉ lượt cuối) → các vòng phỏng vấn kèm nhận xét → lịch sử liên hệ.
     """
 
     def __init__(self, parent, rows):
@@ -902,6 +912,7 @@ class _CandidateDetailDialog(ModalDialog):
             v.addLayout(chips)
 
         v.addWidget(self._profile_box(box, row))
+        v.addWidget(self._applications_box(box, cid))
         v.addWidget(self._ai_box(box, cid))
         v.addWidget(self._interview_box(box, cid))
         v.addWidget(self._history_box(box, cid))
@@ -948,6 +959,14 @@ class _CandidateDetailDialog(ModalDialog):
                 lines.append(f"• {_txt(j, 'job_title') or '(role)'} — "
                              f"{_txt(j, 'company') or '(company)'}  ({span})")
             v.addLayout(self._para(box, "Work history", "\n".join(lines)))
+        return box
+
+    # ------------------------------------------------------- các đơn ứng tuyển
+    def _applications_box(self, parent, candidate_id):
+        """Lịch sử từng đơn (mới nhất trước) — cùng bảng với cảnh báo trùng pool."""
+        apps = repo.application_history([candidate_id]).get(candidate_id, [])
+        box, v = _section_box(parent, f"Applications · {len(apps)}", "idcard")
+        v.addWidget(pool_dialog.history_table(box, apps))
         return box
 
     # ----------------------------------------------------- lịch sử AI chấm điểm
@@ -1172,11 +1191,13 @@ class _QuickEditDialog(ModalDialog):
         # tên hiển thị → employee_id, để nhận xét nối được vào `employees`.
         self._interviewers = {e["full_name"]: e["employee_id"]
                               for e in repo.list_interviewers() if e["full_name"]}
-        # Buổi phỏng vấn đã có của từng vòng — mỗi vòng nhiều nhất một buổi
-        # (chỉ mục duy nhất application_id + round).
+        # Buổi phỏng vấn đã có của từng vòng — CHỈ của đơn đang hiện (người ứng
+        # tuyển hai vị trí thì vòng 1 của vị trí kia không lẫn vào đây). Mỗi
+        # vòng nhiều nhất một buổi (chỉ mục duy nhất application_id + round).
         self._rounds = {}
-        for iv in repo.list_interviews(candidate_id=self._cid):
-            self._rounds.setdefault(iv["round"] or 1, iv)
+        if self._app_id:
+            for iv in repo.list_interviews(application_id=self._app_id):
+                self._rounds.setdefault(iv["round"] or 1, iv)
         self._fb_rows = {}      # vòng → list _FeedbackRow đang hiện
         self._fb_boxes = {}     # vòng → layout để chèn dòng mới vào
 
@@ -1396,6 +1417,8 @@ class CandidateDbTool(BaseTool):
                                     {"single": True}),
                                    ("Update status", self._bulk_status),
                                    ("Update source", self._bulk_source),
+                                   ("Screen for another position",
+                                    self._screen_pool),
                                    None,
                                    ("Send email", self._send_mail),
                                    ("Export to Excel", self._export_excel),
@@ -1563,6 +1586,11 @@ class CandidateDbTool(BaseTool):
                 "candidates aren't linked to any position yet — edit them and "
                 "pick a position first:\n\n• " + "\n• ".join(missing))
         return ok
+
+    def _row_for(self, cid):
+        """Dòng đang hiện trên bảng của ứng viên `cid` (None nếu không có)."""
+        return next((r for r in getattr(self, "_rows", ()) if r["candidate_id"] == cid),
+                    None)
 
     def _selected_id(self):
         cid = self.table.selected_id()
@@ -1763,6 +1791,145 @@ class CandidateDbTool(BaseTool):
         foot.addStretch(1)
         lay.addLayout(foot)
         dlg.exec()
+
+    # ------------------------------------- chấm lại người trong pool cho vị trí khác
+    # HR đang có vị trí mới và nhớ ra vài người trong pool — chấm họ theo JD mới
+    # ngay tại đây, không phải tìm lại file CV rồi quét lại. Logic đọc JD / lưu
+    # dùng chung với AI CV Scan (app.core.cv_screening).
+    def _screen_pool(self, rows):
+        if not rows:
+            return
+        gen = settings.load()
+        api_key = gen.get("api_key", "").strip()
+        model = gen.get("ai_model", "").strip() or settings.DEFAULTS["ai_model"]
+        if not api_key:
+            dialogs.error(self._root, "Missing API key",
+                          "No Gemini API key configured.\n\nOpen ⚙️ Settings "
+                          "(bottom of the sidebar) to add one.")
+            return
+        picker = pool_dialog.PositionPickDialog(self._root, len(rows))
+        pos = picker.run()
+        if pos is None:
+            return
+        title = cv_screening.position_label(pos)
+
+        # Xem lịch sử ứng tuyển trước khi xác nhận; người đã có đơn mở ở vị trí
+        # này mặc định bỏ qua (Do Not Contact / Hired: bảng tự cảnh báo + Skip).
+        ids = [r["candidate_id"] for r in rows]
+        history = repo.application_history(ids)
+        entries = []
+        for r in rows:
+            cid = r["candidate_id"]
+            notes, skip = {}, set()
+            app = repo.open_application(cid, pos["position_id"])
+            if app is not None:
+                notes[cid] = (f"Already has an open application for {title} "
+                              f"({app['status'] or 'no status'}) — skipped by default. "
+                              "Screening anyway only adds a new AI score to it.")
+                skip.add(cid)
+            sub = " · ".join(b for b in (_txt(r, "current_title"), _txt(r, "email"),
+                                         _txt(r, "phone")) if b)
+            entries.append({
+                "label": _txt(r, "full_name") or f"#{cid}", "sub": sub,
+                "matches": [(r, [])], "history": history, "notes": notes,
+                "skip_ids": skip,
+                "allowed": {pool_dialog.SCREEN, pool_dialog.SKIP},
+            })
+        answers = pool_dialog.PoolMatchDialog(
+            self._root, f"Screen for {title} · {len(rows)}",
+            f"The AI will score each person's latest CV against the JD of {title}. "
+            "Check their application history first.",
+            entries, f"Screen for {title}",
+            hint="A successful screening adds a new application (origin \"Pool "
+                 "search\") and an AI score. Their profile and earlier applications "
+                 "stay as they are.").run()
+        if answers is None:
+            return
+        chosen = [r for r, (action, _cid) in zip(rows, answers)
+                  if action == pool_dialog.SCREEN]
+        if not chosen:
+            dialogs.info(self._root, "Nothing to screen", "Every candidate was skipped.")
+            return
+        self._run_pool_screening(chosen, pos, picker.jd, picker.jd_hash, api_key, model)
+
+    def _run_pool_screening(self, rows, pos, jd, jd_hash, api_key, model):
+        """Gọi AI cho từng người ở luồng nền (giữ khóa DB suốt lượt, hủy được)."""
+        title = cv_screening.position_label(pos)
+        pos_id = pos["position_id"]
+        total = len(rows)
+
+        def run(ctx):
+            with shared_db.session("a pool screening"):
+                return screen_all(ctx)
+
+        def screen_all(ctx):
+            res = {"done": [], "missing": [], "error": None, "cancelled": False}
+            for i, row in enumerate(rows, start=1):
+                if ctx.cancelled:
+                    res["cancelled"] = True
+                    break
+                cid = row["candidate_id"]
+                who = _txt(row, "full_name") or f"#{cid}"
+                ctx.status(f"({i}/{total}) {who}")
+                try:
+                    cv_id, path = cv_screening.latest_cv_pdf(cid)
+                except cv_screening.CvFileError as exc:
+                    # Mất file / không phải PDF: báo tên, chạy tiếp người sau.
+                    res["missing"].append(f"{who} — {exc}")
+                    ctx.log(f"⚠ {who} — {exc}")
+                    ctx.step()
+                    continue
+
+                def on_retry(attempt, wait, reason, name=who):
+                    ctx.log(f"… {name}: {reason} — retry {attempt} in {wait}s")
+
+                try:
+                    data = _call_gemini(api_key, model, jd, Path(path).read_bytes(),
+                                        on_retry=on_retry,
+                                        should_cancel=lambda: ctx.cancelled)
+                except _Cancelled:
+                    ctx.log(f"✋ Cancelled while screening {who} (not saved).")
+                    res["cancelled"] = True
+                    break
+                except Exception as exc:   # noqa: BLE001 — thường là hết hạn mức → dừng
+                    res["error"] = f"{who}: {exc}"
+                    ctx.log(f"⛔ Stopped at {who}: {exc}")
+                    break
+                evaluation = data.get("evaluation") or {}
+                try:
+                    # Chỉ khi AI chấm xong mới tạo đơn.
+                    app_id = cv_screening.save_screening(
+                        cid, pos_id, cv_id, evaluation, model, jd_hash,
+                        origin=cv_screening.ORIGIN_POOL,
+                        eval_source=cv_screening.EVAL_SOURCE_POOL)
+                    cv_screening.log_pool_screening(cid, app_id, title,
+                                                    evaluation.get("fit_score"))
+                except Exception as exc:   # noqa: BLE001
+                    res["error"] = f"{who}: {exc}"
+                    ctx.log(f"⛔ DB write error: {exc}")
+                    break
+                ctx.log(f"✅ {who} — score {evaluation.get('fit_score', '?')}")
+                res["done"].append(who)
+                ctx.step()
+            return res
+
+        def on_finish(dlg, res):
+            done = len(res["done"])
+            if res["error"]:
+                dlg.set_final_status(f"Stopped on error — screened {done}/{total}.")
+            elif res["cancelled"]:
+                dlg.set_final_status(f"Cancelled — screened {done}/{total}.")
+            else:
+                dlg.set_final_status(f"Done — screened {done}/{total} for {title}.")
+            self._reload()
+            if res["missing"]:
+                dialogs.warning(
+                    self._root, "Some candidates weren't screened",
+                    "No usable PDF CV for:\n• " + "\n• ".join(res["missing"]))
+
+        dlg = ProgressDialog(self._root, f"Screening for {title}…", total=total,
+                             subtitle=f"{total} candidate(s) · {model}")
+        dlg.start(run, on_finish)
 
     # ------------------------------------------------- gửi mail cho ứng viên
     # Tick MỘT HOẶC NHIỀU ứng viên → chọn loại mail muốn gửi:
@@ -2448,8 +2615,11 @@ class CandidateDbTool(BaseTool):
             cid = self._selected_id()
         if cid is None:
             return
-        # Bản ghi đầy đủ = hồ sơ ứng viên + đơn mới nhất, để form điền sẵn cả hai.
-        current = repo.get_candidate_full(cid)
+        # Bản ghi đầy đủ = hồ sơ ứng viên + ĐƠN ĐANG HIỆN trên dòng đó (đơn mới
+        # nhất khớp bộ lọc), để form điền sẵn cả hai và lưu đúng vào đơn ấy.
+        row = self._row_for(cid)
+        app_id = self._app_id(row) if row is not None else None
+        current = repo.get_candidate_full(cid, app_id)
 
         def _save(data):
             dups = repo.find_duplicates(data.get("email"), data.get("phone"), exclude_id=cid)
@@ -2457,7 +2627,8 @@ class CandidateDbTool(BaseTool):
                 return False
             candidate, app = self._split_form_data(data)
             repo.update_candidate(cid, candidate)
-            existing = repo.latest_application(cid)
+            existing = (repo.get_application(app_id) if app_id
+                        else repo.latest_application(cid))
             if existing is not None:
                 # Đổi trạng thái qua set_application_status để lịch sử ghi lại
                 # được bước chuyển; các ô còn lại cập nhật thẳng.

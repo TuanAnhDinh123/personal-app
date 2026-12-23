@@ -48,6 +48,10 @@ Những chỗ dễ làm sai khi sửa code, kèm lý do. Đọc mục liên quan
 
 [candidate_export.py](../../app/core/candidate_export.py) dựng sheet hoàn toàn bằng code, không đọc file mẫu (file mẫu cũ mang ~90 liên kết ngoài, mở mất ~9 s). Danh sách dropdown nằm ở sheet ẩn `_Lists`.
 
+## Subquery tương quan trong SQLite
+
+Trong subquery, cột của truy vấn ngoài dùng được ở `WHERE` nhưng **không** dùng được ở `ORDER BY` (lỗi `no such column`). Muốn "ưu tiên dòng của đơn này, không có thì dòng mới nhất cùng vị trí" thì viết `COALESCE((subquery theo đơn), (subquery theo vị trí))`, như phần điểm AI trong `cv_repository._candidate_select`.
+
 ## Hộp lưu file của Windows
 
 Hộp thoại lưu file chỉ hỏi được có/không khi trùng tên. Nơi cần ba lựa chọn (*Append / Overwrite / Cancel*) truyền `DontConfirmOverwrite` rồi tự hỏi bằng `dialogs.choose()`.

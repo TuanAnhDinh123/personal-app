@@ -1318,10 +1318,19 @@ CANDIDATE_SEARCH_FIELDS = [
     "c.skills_text", "c.source", "c.note",
 ]
 
-# Ứng viên + ĐƠN ỨNG TUYỂN MỚI NHẤT + lượt AI CHẤM MỚI NHẤT của đơn đó.
-# Trạng thái tuyển dụng nằm ở `applications` nên bảng danh sách phải lấy qua
-# đây; ứng viên chưa có đơn nào vẫn hiện (các cột của đơn để trống).
-_CANDIDATE_SELECT = """
+def _candidate_select(app_filter: str = "") -> str:
+    """Câu SELECT một dòng = một ứng viên + MỘT đơn ứng tuyển + lượt AI chấm.
+
+    Đơn được chọn = đơn MỚI NHẤT thỏa `app_filter` (điều kiện SQL trên bí danh
+    `x` = applications, `xp` = positions của đơn đó, mở đầu bằng "AND"). Không
+    truyền điều kiện thì là đơn mới nhất. Lọc theo vị trí/bộ phận/trạng thái phải
+    đặt ở đây chứ không ở WHERE ngoài: một người có đơn A (cũ) và đơn B (mới),
+    lọc A thì phải ra đơn A, không phải loại người đó vì đơn mới nhất là B.
+
+    Ứng viên chưa có đơn nào vẫn có dòng (các cột của đơn để trống). Điểm AI lấy
+    lượt chấm của chính đơn đang hiện; chưa có thì lượt mới nhất cùng vị trí.
+    """
+    return f"""
 SELECT c.*,
        a.application_id, a.position_id, a.status, a.final_status,
        a.applied_at, a.origin, a.phone_screen_date,
@@ -1339,17 +1348,25 @@ SELECT c.*,
 FROM candidates c
 LEFT JOIN applications a ON a.application_id = (
         SELECT x.application_id FROM applications x
-        WHERE x.candidate_id = c.candidate_id
+        LEFT JOIN positions xp ON xp.position_id = x.position_id
+        WHERE x.candidate_id = c.candidate_id {app_filter}
         ORDER BY COALESCE(x.applied_at, '') DESC, x.application_id DESC LIMIT 1)
 LEFT JOIN positions p     ON p.position_id = a.position_id
 LEFT JOIN departments d   ON d.department_id = p.department_id
 LEFT JOIN candidate_cvs cv ON cv.cv_id = COALESCE(c.latest_cv_id, a.cv_id)
-LEFT JOIN candidate_evaluations e ON e.evaluation_id = (
-        SELECT y.evaluation_id FROM candidate_evaluations y
-        WHERE y.candidate_id = c.candidate_id
-          AND (a.position_id IS NULL OR y.position_id = a.position_id)
-        ORDER BY COALESCE(y.evaluated_at, '') DESC, y.evaluation_id DESC LIMIT 1)
+LEFT JOIN candidate_evaluations e ON e.evaluation_id = COALESCE(
+        (SELECT y.evaluation_id FROM candidate_evaluations y
+          WHERE y.application_id = a.application_id
+          ORDER BY COALESCE(y.evaluated_at, '') DESC, y.evaluation_id DESC LIMIT 1),
+        (SELECT y.evaluation_id FROM candidate_evaluations y
+          WHERE y.candidate_id = c.candidate_id
+            AND (a.position_id IS NULL OR y.position_id = a.position_id)
+          ORDER BY COALESCE(y.evaluated_at, '') DESC, y.evaluation_id DESC LIMIT 1))
 """
+
+
+# Đơn mới nhất của mỗi ứng viên (không lọc).
+_CANDIDATE_SELECT = _candidate_select()
 
 
 def list_batches():
@@ -1363,31 +1380,38 @@ def list_batches():
 
 def search_candidates(keyword: str = "", position_id=None, status: str = "",
                       department_id=None, batch: str = "", pool_status: str = ""):
-    """Tìm ứng viên (một dòng = một người, kèm ĐƠN MỚI NHẤT của họ).
+    """Tìm ứng viên — một dòng = một người, kèm MỘT đơn ứng tuyển.
 
     Từ khóa tách theo khoảng trắng → mỗi từ (token) phải khớp ÍT NHẤT một cột
     text (LIKE, khớp chuỗi con); các token ghép AND với nhau.
 
-    Lọc theo vị trí / bộ phận / trạng thái đều áp lên ĐƠN MỚI NHẤT; muốn duyệt
-    theo từng đơn thì dùng `list_applications`.
+    Vị trí / bộ phận / trạng thái lọc ở cấp ĐƠN: dòng hiện đơn mới nhất khớp TẤT
+    CẢ các điều kiện đó, người không có đơn nào khớp thì bị loại. Không lọc theo
+    đơn thì hiện đơn mới nhất. Mọi thao tác trên dòng áp lên `application_id`
+    của đơn đang hiện.
     """
-    sql = [_CANDIDATE_SELECT, "WHERE 1=1"]
-    params: list = []
+    app_conds, app_params = [], []
+    if position_id:
+        app_conds.append("AND x.position_id = ?")
+        app_params.append(position_id)
+    if department_id:
+        app_conds.append("AND xp.department_id = ?")
+        app_params.append(department_id)
+    if status:
+        app_conds.append("AND x.status = ?")
+        app_params.append(status)
+    # Tham số của điều kiện chọn đơn nằm trong JOIN, đứng TRƯỚC WHERE trong câu
+    # SQL → phải đứng trước trong danh sách tham số.
+    sql = [_candidate_select(" ".join(app_conds)), "WHERE 1=1"]
+    params: list = list(app_params)
+    if app_conds:
+        sql.append("AND a.application_id IS NOT NULL")
     kw = (keyword or "").strip()
     if kw:
         ors = " OR ".join(f"{col} LIKE ?" for col in CANDIDATE_SEARCH_FIELDS)
         for token in kw.split():
             sql.append(f"AND ({ors})")
             params += [f"%{token}%"] * len(CANDIDATE_SEARCH_FIELDS)
-    if position_id:
-        sql.append("AND a.position_id = ?")
-        params.append(position_id)
-    if department_id:
-        sql.append("AND p.department_id = ?")
-        params.append(department_id)
-    if status:
-        sql.append("AND a.status = ?")
-        params.append(status)
     if pool_status:
         sql.append("AND c.pool_status = ?")
         params.append(pool_status)
@@ -1407,12 +1431,20 @@ def get_candidate(candidate_id):
     return _get("candidates", candidate_id)
 
 
-def get_candidate_full(candidate_id):
-    """Ứng viên kèm đơn mới nhất & điểm AI mới nhất (giống dòng trong bảng)."""
+def get_candidate_full(candidate_id, application_id=None):
+    """Ứng viên kèm một đơn & điểm AI (giống dòng trong bảng).
+
+    Truyền `application_id` thì lấy đúng đơn đó (đơn đang hiện trên bảng), không
+    truyền thì đơn mới nhất.
+    """
+    if application_id:
+        sql = _candidate_select("AND x.application_id = ?") + " WHERE c.candidate_id = ?"
+        params = (application_id, candidate_id)
+    else:
+        sql = _CANDIDATE_SELECT + " WHERE c.candidate_id = ?"
+        params = (candidate_id,)
     with get_connection() as conn:
-        return conn.execute(
-            _CANDIDATE_SELECT + " WHERE c.candidate_id = ?",
-            (candidate_id,)).fetchone()
+        return conn.execute(sql, params).fetchone()
 
 
 def insert_candidate(data: dict) -> int:
@@ -1495,27 +1527,91 @@ def count_candidates() -> int:
         return conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
 
 
-def find_duplicates(email=None, phone=None, exclude_id=None):
-    """Ứng viên đã có trong DB trùng email hoặc số điện thoại.
+# Số chữ số tối thiểu của một SĐT đem đi so trùng — ngắn hơn là rác AI/regex
+# đọc nhầm, so vào dễ khớp bừa.
+_PHONE_MATCH_MIN_DIGITS = 8
 
-    Khớp không phân biệt hoa/thường & bỏ khoảng trắng thừa. Không truyền gì
-    (hoặc cả hai đều rỗng) thì trả về [].
+
+def normalize_email(value) -> str:
+    """Email để so trùng: bỏ khoảng trắng, chữ thường."""
+    return "".join(str(value or "").split()).lower()
+
+
+def normalize_phone(value) -> str:
+    """SĐT để so trùng: chỉ giữ chữ số, coi +84 / 84 / 0084 đầu số là 0.
+
+    "+84 912.345.678", "84912345678", "0912-345-678" → "0912345678". Chỉ dùng để
+    SO SÁNH, không ghi đè SĐT đang lưu.
     """
-    conds, params = [], []
-    for col, value in (("email", email), ("phone", phone)):
-        text = " ".join(str(value or "").split())
-        if text:
-            conds.append(f"LOWER(TRIM({col})) = LOWER(?)")
-            params.append(text)
-    if not conds:
-        return []
-    sql = ("SELECT candidate_id, full_name, email, phone FROM candidates "
-           f"WHERE ({' OR '.join(conds)})")
-    if exclude_id:
-        sql += " AND candidate_id <> ?"
-        params.append(exclude_id)
+    digits = re.sub(r"\D", "", str(value or ""))
+    if digits.startswith("0084"):
+        digits = digits[2:]
+    if digits.startswith("84") and len(digits) in (11, 12):
+        digits = "0" + digits[2:]
+    elif len(digits) == 9 and not digits.startswith("0"):
+        digits = "0" + digits       # quên số 0 đầu ("912 345 678")
+    return digits
+
+
+def _phone_keys(value) -> set:
+    """Mọi SĐT trong một ô (ô có thể ghi nhiều số "a; b"), đã chuẩn hóa."""
+    keys = set()
+    for part in re.split(r"[;,/]+", str(value or "")):
+        key = normalize_phone(part)
+        if len(key) >= _PHONE_MATCH_MIN_DIGITS:
+            keys.add(key)
+    return keys
+
+
+def contact_index() -> dict:
+    """Chỉ mục email/SĐT của cả pool để so trùng nhiều lần mà chỉ đọc DB một lần.
+
+    {"rows": {candidate_id: Row}, "email": {email: {id…}}, "phone": {sđt: {id…}}}.
+    SĐT phải chuẩn hóa trước khi so nên không so được bằng SQL — đọc hết về.
+    """
     with get_connection() as conn:
-        return conn.execute(sql, params).fetchall()
+        rows = conn.execute(
+            "SELECT candidate_id, full_name, email, phone, pool_status "
+            "FROM candidates").fetchall()
+    index = {"rows": {}, "email": {}, "phone": {}}
+    for r in rows:
+        cid = r["candidate_id"]
+        index["rows"][cid] = r
+        email = normalize_email(r["email"])
+        if email:
+            index["email"].setdefault(email, set()).add(cid)
+        for key in _phone_keys(r["phone"]):
+            index["phone"].setdefault(key, set()).add(cid)
+    return index
+
+
+def match_contacts(email=None, phone=None, index=None, exclude_id=None):
+    """Người trong pool trùng email hoặc SĐT → [(Row, ["Email", "Phone"])].
+
+    Email so không phân biệt hoa/thường; SĐT so theo dạng chuẩn hóa
+    (`normalize_phone`). `index` lấy từ `contact_index()` khi cần so nhiều lần.
+    Xếp theo candidate_id tăng dần (người vào pool trước đứng trước).
+    """
+    index = index if index is not None else contact_index()
+    reasons: dict = {}
+    key = normalize_email(email)
+    for cid in (index["email"].get(key, ()) if key else ()):
+        reasons.setdefault(cid, []).append("Email")
+    for key in _phone_keys(phone):
+        for cid in index["phone"].get(key, ()):
+            if "Phone" not in reasons.setdefault(cid, []):
+                reasons[cid].append("Phone")
+    return [(index["rows"][cid], reasons[cid])
+            for cid in sorted(reasons) if cid != exclude_id]
+
+
+def find_duplicates(email=None, phone=None, exclude_id=None):
+    """Ứng viên đã có trong DB trùng email hoặc SĐT (xem `match_contacts`).
+
+    Không truyền gì (hoặc cả hai đều rỗng) thì trả về [].
+    """
+    return [row for row, _reasons in
+            match_contacts(email, phone, exclude_id=exclude_id)]
 
 
 # ───────────────────── TÌM KIẾM TOÀN VĂN (candidates_fts) ────────────────
@@ -1902,25 +1998,106 @@ def delete_application(application_id) -> None:
                      (application_id,))
 
 
-def ensure_application(candidate_id, position_id, data: dict | None = None) -> int:
-    """Lấy đơn đang mở của (ứng viên, vị trí) — chưa có thì tạo mới.
+# Kết cục khiến đơn coi như đã đóng dù trạng thái chưa tới nhánh dừng.
+_CLOSING_FINAL_STATUSES = {"fail", "withdraw", "not proceed"}
 
-    "Đang mở" = chưa vào nhánh dừng (`closed_at` rỗng). Nhờ vậy quét lại CV của
-    một người cho cùng vị trí không sinh thêm đơn, còn ứng tuyển lại sau khi đã
-    đóng đơn cũ thì tạo đơn mới, giữ nguyên lịch sử.
+
+def is_application_closed(app) -> bool:
+    """Đơn đã ĐÓNG chưa — ứng tuyển lại cùng vị trí thì tạo đơn mới hay dùng lại.
+
+    Đóng khi có MỘT trong ba dấu hiệu (Update feedback đổi trạng thái/kết cục mà
+    không ghi `closed_at`, nên không chỉ dựa vào cột đó):
+      • có `closed_at`;
+      • `status` không còn bước kế tiếp (Not Proceed, Ready To Hire…);
+      • `final_status` là Fail / Withdraw / Not proceed.
     """
+    def val(key):
+        try:
+            return str(app[key] or "").strip()
+        except (KeyError, IndexError):
+            return ""
+
+    if val("closed_at"):
+        return True
+    status = val("status")
+    if status and not cv_schema.candidate_next_status(status):
+        return True
+    return val("final_status").lower() in _CLOSING_FINAL_STATUSES
+
+
+def open_application(candidate_id, position_id):
+    """Đơn CÒN MỞ mới nhất của (ứng viên, vị trí); None nếu không có."""
     with get_connection() as conn:
-        row = conn.execute(
-            "SELECT application_id FROM applications "
-            "WHERE candidate_id = ? AND position_id = ? "
-            "  AND COALESCE(closed_at, '') = '' "
-            "ORDER BY application_id DESC LIMIT 1",
-            (candidate_id, position_id)).fetchone()
-    if row:
+        rows = conn.execute(
+            "SELECT * FROM applications WHERE candidate_id = ? AND position_id = ? "
+            "ORDER BY COALESCE(applied_at, '') DESC, application_id DESC",
+            (candidate_id, position_id)).fetchall()
+    return next((r for r in rows if not is_application_closed(r)), None)
+
+
+def ensure_application(candidate_id, position_id, data: dict | None = None) -> int:
+    """Lấy đơn còn mở của (ứng viên, vị trí) — không có thì tạo đơn mới.
+
+    Đơn còn mở thì dùng lại nguyên trạng (không đổi `applied_at`, `cv_id`), nên
+    chấm lại CV của một người cho cùng vị trí không sinh thêm đơn. Đơn cũ đã
+    đóng (`is_application_closed`) thì tạo đơn mới — tính là apply thêm một lần,
+    lịch sử đơn cũ giữ nguyên.
+    """
+    row = open_application(candidate_id, position_id)
+    if row is not None:
         return row["application_id"]
     payload = dict(data or {})
     payload.update({"candidate_id": candidate_id, "position_id": position_id})
     return insert_application(payload)
+
+
+def application_history(candidate_ids) -> dict:
+    """Lịch sử ứng tuyển của một nhóm ứng viên → {candidate_id: [đơn…]}.
+
+    Mỗi đơn (mới nhất trước) kèm: tên vị trí, điểm AI gần nhất cho đơn đó (chưa
+    có thì lượt mới nhất cùng vị trí), vòng phỏng vấn gần nhất và kết luận của
+    vòng đó. Dùng cho bảng cảnh báo "Already in the pool" và View details.
+    """
+    out: dict = {}
+    with get_connection() as conn:
+        for chunk in _chunks(candidate_ids):
+            marks = ",".join("?" * len(chunk))
+            rows = conn.execute(f"""
+                SELECT a.*, p.position_title,
+                       (SELECT e.ai_score FROM candidate_evaluations e
+                         WHERE e.evaluation_id = COALESCE(
+                           (SELECT y.evaluation_id FROM candidate_evaluations y
+                             WHERE y.application_id = a.application_id
+                             ORDER BY COALESCE(y.evaluated_at, '') DESC,
+                                      y.evaluation_id DESC LIMIT 1),
+                           (SELECT y.evaluation_id FROM candidate_evaluations y
+                             WHERE y.candidate_id = a.candidate_id
+                               AND y.position_id = a.position_id
+                             ORDER BY COALESCE(y.evaluated_at, '') DESC,
+                                      y.evaluation_id DESC LIMIT 1))) AS ai_score,
+                       (SELECT i.round FROM interviews i
+                         WHERE i.application_id = a.application_id
+                         ORDER BY i.round DESC LIMIT 1) AS last_round,
+                       (SELECT i.overall_score FROM interviews i
+                         WHERE i.application_id = a.application_id
+                         ORDER BY i.round DESC LIMIT 1) AS last_round_result
+                FROM applications a
+                LEFT JOIN positions p ON p.position_id = a.position_id
+                WHERE a.candidate_id IN ({marks})
+                ORDER BY a.candidate_id, COALESCE(a.applied_at, '') DESC,
+                         a.application_id DESC""", list(chunk)).fetchall()
+            for r in rows:
+                out.setdefault(r["candidate_id"], []).append(r)
+    return out
+
+
+def has_evaluation(candidate_id, position_id) -> bool:
+    """Người này đã từng được AI chấm cho vị trí này chưa."""
+    with get_connection() as conn:
+        return conn.execute(
+            "SELECT 1 FROM candidate_evaluations "
+            "WHERE candidate_id = ? AND position_id = ? LIMIT 1",
+            (candidate_id, position_id)).fetchone() is not None
 
 
 def set_application_status(application_id, status: str, note: str = "") -> None:
@@ -2037,16 +2214,20 @@ def _chunks(values, size=_SQL_VAR_LIMIT):
         yield seq[i:i + size]
 
 
-def list_interviews_by_candidates(candidate_ids):
-    """Mọi buổi phỏng vấn của một NHÓM ứng viên, mỗi vòng MỚI NHẤT trước."""
+def list_interviews_by_applications(application_ids):
+    """Mọi buổi phỏng vấn của một NHÓM đơn ứng tuyển, mỗi vòng MỚI NHẤT trước.
+
+    Lấy theo đơn chứ không theo ứng viên: người ứng tuyển hai vị trí thì vòng 1
+    của vị trí này không được lẫn sang vị trí kia.
+    """
     rows = []
     with get_connection() as conn:
-        for chunk in _chunks(candidate_ids):
+        for chunk in _chunks(application_ids):
             marks = ",".join("?" * len(chunk))
             rows += conn.execute(
                 "SELECT i.* FROM interviews i "
-                f"WHERE i.candidate_id IN ({marks}) "
-                "ORDER BY i.candidate_id, i.round, "
+                f"WHERE i.application_id IN ({marks}) "
+                "ORDER BY i.application_id, i.round, "
                 "         COALESCE(i.interview_date, '') DESC, i.interview_id DESC",
                 list(chunk)).fetchall()
     return rows

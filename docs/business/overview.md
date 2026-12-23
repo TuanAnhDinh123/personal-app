@@ -7,7 +7,7 @@
 | Nhóm | Tính năng | Tóm tắt |
 |---|---|---|
 | **Recruitment** | [AI CV Scan](cv_scan.md) | AI đọc thư mục CV, chấm điểm theo JD, đưa vào danh sách ứng viên |
-| | [Candidate Manager](candidate_management.md) | Tìm, lọc, cập nhật trạng thái, nhập nhận xét phỏng vấn |
+| | [Candidate Manager](candidate_management.md) | Tìm, lọc, cập nhật trạng thái, nhập nhận xét phỏng vấn, chấm người trong pool cho vị trí khác |
 | | [Send email](candidate_email.md) | Thư mời phỏng vấn / thư cảm ơn qua Outlook |
 | | [Export to Excel](candidate_export.md) | Xuất file báo cáo *Candidates* |
 | **Human Resources** | [Employees](employee_data.md) | Danh sách nhân viên theo file *Personnel Data*, *Bulk Import*, *Copy row* |

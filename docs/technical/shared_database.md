@@ -42,7 +42,7 @@ Code: [shared_db.py](../../app/core/shared_db.py) · [cv_repository.py](../../ap
 | Mất mạng khi giữ khóa | Quá nửa `STALE_AFTER` không ghi được nhịp tim → tự ngừng nhận lượt ghi mới |
 | Không với tới thư mục (chưa bật VPN) | Xem được, không ghi được |
 
-**Thao tác dài** (*AI CV Scan*, *Bulk Import*, *Sync with Excel*) dùng `shared_db.session(...)`: giành khóa ngay đầu (máy khác đang ghi thì báo trước khi tốn lượt gọi AI), giữ suốt lượt, không đẩy giữa chừng. *Sync with Excel* chỉ giữ khóa lúc ghi, không giữ trong lúc người dùng duyệt modal.
+**Thao tác dài** (*AI CV Scan*, *Screen for another position*, *Bulk Import*, *Sync with Excel*) dùng `shared_db.session(...)`: giành khóa ngay đầu (máy khác đang ghi thì báo trước khi tốn lượt gọi AI), giữ suốt lượt, không đẩy giữa chừng. Không giữ khóa trong lúc người dùng duyệt modal: *Sync with Excel* chỉ giữ lúc ghi; *AI CV Scan* kiểm tra trùng pool (chỉ đọc) và hỏi bảng *Already in the pool* trước khi giành khóa, bảng hỏi cuối lượt cũng chạy sau khi đã nhả session quét.
 
 ## Đẩy lên — `push()`
 

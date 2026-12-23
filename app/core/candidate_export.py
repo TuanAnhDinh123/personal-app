@@ -323,13 +323,15 @@ def dropdown_sources() -> dict:
 def rows_from_candidates(candidates) -> list[dict]:
     """Đổi các dòng ứng viên (`cv_repository.search_candidates`) → dòng của sheet.
 
+    Mỗi dòng mang một đơn ứng tuyển (`application_id` — đơn đang hiện trên bảng);
+    phỏng vấn lấy theo ĐÚNG đơn đó, không lẫn vòng phỏng vấn của vị trí khác.
     Phỏng vấn và nhận xét của CẢ NHÓM được lấy trong hai truy vấn thay vì hỏi
     lại DB cho từng người, nên xuất vài trăm ứng viên vẫn chỉ tốn vài chục ms.
     """
     from app.core import cv_repository as repo
 
-    ids = [c["candidate_id"] for c in candidates]
-    interviews = repo.list_interviews_by_candidates(ids)
+    app_ids = [a for a in (_get(c, "application_id") for c in candidates) if a]
+    interviews = repo.list_interviews_by_applications(app_ids)
     feedbacks = repo.list_feedbacks_by_interviews(
         [iv["interview_id"] for iv in interviews])
 
@@ -337,14 +339,15 @@ def rows_from_candidates(candidates) -> list[dict]:
     for fb in feedbacks:
         by_interview.setdefault(fb["interview_id"], []).append(fb)
 
-    # candidate_id → {vòng: buổi phỏng vấn}. Truy vấn đã sắp mới nhất trước nên
-    # buổi gặp đầu tiên của mỗi vòng là buổi cần lấy.
-    by_candidate: dict = {}
+    # application_id → {vòng: buổi phỏng vấn}. Truy vấn đã sắp mới nhất trước
+    # nên buổi gặp đầu tiên của mỗi vòng là buổi cần lấy.
+    by_application: dict = {}
     for iv in interviews:
-        rounds = by_candidate.setdefault(iv["candidate_id"], {})
+        rounds = by_application.setdefault(iv["application_id"], {})
         rounds.setdefault(iv["round"] or 1, iv)
 
-    return [_candidate_row(c, by_candidate.get(c["candidate_id"], {}), by_interview)
+    return [_candidate_row(c, by_application.get(_get(c, "application_id"), {}),
+                           by_interview)
             for c in candidates]
 
 

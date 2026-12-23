@@ -173,8 +173,8 @@ Danh tính + **ảnh chụp mới nhất** để lọc cho nhanh. Dữ liệu g�
 |---|---|---|
 | `candidate_id` | INTEGER **PK** | Tự tăng. |
 | `full_name` | VARCHAR | Chuẩn hóa hoa/thường, giữ dấu. |
-| `email` | VARCHAR | Khóa nhận diện trùng hồ sơ. |
-| `phone` | VARCHAR | Khóa nhận diện trùng hồ sơ. |
+| `email` | VARCHAR | Khóa nhận diện trùng hồ sơ (so không phân biệt hoa/thường). |
+| `phone` | VARCHAR | Khóa nhận diện trùng hồ sơ. So theo dạng chuẩn hóa `cv_repository.normalize_phone` (chỉ chữ số, `+84`/`84` đầu số = `0`); giá trị lưu giữ nguyên. |
 | `date_of_birth` | DATE | |
 | `gender` | VARCHAR | `Male` · `Female` · `Other` |
 | `address` | VARCHAR | Địa chỉ. |
@@ -333,10 +333,14 @@ Trạng thái tuyển dụng nằm ở đây, **không** nằm ở `candidates`.
 | `phone_screen_date` | DATE | Ngày sàng lọc qua điện thoại. |
 | `applied_at` | DATETIME | Ngày nộp / ngày kéo từ pool vào. |
 | `status_changed_at` | DATETIME | Lần đổi trạng thái gần nhất. |
-| `closed_at` | DATETIME | Khi vào nhánh dừng. |
+| `closed_at` | DATETIME | Khi vào nhánh dừng (ghi bởi *Update status*). |
 | `note` | TEXT | Nhận xét của HR về đơn này. |
 
 Không đặt chỉ mục duy nhất `(candidate_id, position_id)` — cho phép ứng tuyển lại cùng vị trí ở đợt sau.
+
+**Đơn đã đóng** (`cv_repository.is_application_closed`) khi có MỘT trong ba: `closed_at` có giá trị · `status` không còn bước kế tiếp · `final_status` là `Fail` / `Withdraw` / `Not proceed`. Không chỉ dựa vào `closed_at` vì *Update feedback* đổi `status`/`final_status` mà không ghi cột đó. `ensure_application` dùng lại đơn còn mở mới nhất của cùng (ứng viên, vị trí), không có thì tạo đơn mới.
+
+**Đơn hiện trên bảng ứng viên** (`cv_repository.search_candidates`): đơn mới nhất khớp mọi bộ lọc cấp đơn (vị trí, bộ phận, trạng thái), chọn ngay trong subquery JOIN chứ không lọc sau — nên người có đơn A cũ và đơn B mới, lọc A vẫn ra đơn A.
 
 **Chỉ mục**
 
@@ -450,7 +454,7 @@ CREATE INDEX idx_eval_position  ON candidate_evaluations(position_id, ai_score);
 CREATE INDEX idx_eval_cv        ON candidate_evaluations(cv_id);
 ```
 
-Điểm "hiện hành" của một cặp ứng viên–vị trí = dòng có `evaluated_at` lớn nhất.
+Điểm "hiện hành" của một đơn = lượt mới nhất có `application_id` của đơn đó; chưa có thì lượt mới nhất của cặp ứng viên–vị trí. `source` = `CV scan` khi chấm từ *AI CV Scan*, `Pool search` khi chấm từ *Screen for another position*.
 
 ---
 
