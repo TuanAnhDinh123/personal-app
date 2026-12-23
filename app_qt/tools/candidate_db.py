@@ -68,6 +68,7 @@ CAND_COL_WIDTHS = {
     "cv_file_path":    150,
     "source":          110,
     "department_name": 130,
+    "year":            60,
     "batch":           70,
     "status":          130,   # đủ chỗ cho nhãn dài nhất ("Fail Probation Period")
     "final_status":    120,
@@ -124,6 +125,7 @@ _CAND_COLUMNS = [
     ("source",           "Source",        _W["source"],           "w", _source_cell),
     ("department_name",  "Department",    _W["department_name"],  "w"),
     ("pool_status",      "Pool",          _W["pool_status"],      "center"),
+    ("year",             "Year",          _W["year"],             "center"),
     ("batch",            "Batch",         _W["batch"],            "center"),
     ("applied_at",       "Applied",       _W["applied_at"],       "center",
      lambda v: str(v)[:10] if v else ""),
@@ -1451,7 +1453,11 @@ class CandidateDbTool(BaseTool):
         self.sel_dept = widgets.FilterSelect("Department")
         self.sel_status = widgets.FilterSelect("Status")
         self.sel_pool = widgets.FilterSelect("Pool")
-        self.sel_batch = widgets.FilterSelect("Batch")
+        # Year & Batch chọn NHIỀU giá trị (cuối năm cần xem cùng lúc batch cuối
+        # năm nay và batch đầu năm sau). Giá trị của Batch là CẶP (year, batch)
+        # vì HR đánh số batch lại từ 1 mỗi năm.
+        self.sel_year = widgets.MultiFilterSelect("Year")
+        self.sel_batch = widgets.MultiFilterSelect("Batch")
         self.sel_status.set_options(cv_schema.CANDIDATE_STATUS_CHOICES)
         self.sel_pool.set_options(cv_schema.POOL_STATUS_CHOICES)
 
@@ -1474,32 +1480,40 @@ class CandidateDbTool(BaseTool):
         top.addWidget(self.sel_pos, 2)
         rows.addLayout(top)
 
-        # Hàng dưới: các ô lọc còn lại — chọn 1 option là tìm luôn. Nút Reset đẩy
-        # sát mép phải, đúng mốc của nút Reset bên Employees.
+        # Hàng dưới: các ô lọc còn lại — đổi lựa chọn là tìm luôn (ô chọn nhiều
+        # thì tìm khi đóng danh sách). Nút Reset đẩy sát mép phải, đúng mốc của
+        # nút Reset bên Employees.
         filters = QHBoxLayout()
         filters.setSpacing(10)
-        for w in (self.sel_dept, self.sel_status, self.sel_pool, self.sel_batch):
-            filters.addWidget(w, 0)
-        filters.addStretch(1)
+        lower = (self.sel_dept, self.sel_status, self.sel_pool, self.sel_year,
+                 self.sel_batch)
+        for w in lower:
+            filters.addWidget(w, 1)
+        # Stretch hệ số 0: chỗ trống chia cho các ô lọc trước (tới 180px), phần
+        # còn dư mới đẩy Reset sang mép phải.
+        filters.addStretch(0)
         filters.addWidget(widgets.button(None, "Reset", variant="neutral",
                                          icon="eraser", command=self._clear_filters), 0)
         rows.addLayout(filters)
         lay.addLayout(rows)
 
-        # Bề rộng ô lọc HÀNG DƯỚI cố định & bằng nhau như Employees: để layout tự
-        # giãn thì mỗi ô một cỡ theo option dài nhất (Department nuốt chỗ Batch).
-        for w in (self.sel_dept, self.sel_status, self.sel_pool, self.sel_batch):
-            w.setFixedWidth(180)
+        # Ô lọc HÀNG DƯỚI bằng nhau, tối đa 180px như Employees (để layout tự
+        # giãn thì mỗi ô một cỡ theo option dài nhất). Cho co xuống 90px để năm
+        # ô + Reset vẫn vừa cửa sổ nhỏ nhất (1000px, còn ~630px cho hàng này);
+        # nhãn dài bị cắt thì tooltip hiện đủ.
+        for w in lower:
+            w.setMinimumWidth(90)
+            w.setMaximumWidth(180)
 
         # Vị trí tuyển dụng là nhãn DÀI NHẤT trong các bộ lọc ("Test Automation
         # Framework Supervisor"…) nên ô này giãn theo cửa sổ — 2 phần so với 3
-        # phần của ô tìm kiếm — thay vì bị ghim 180px như hàng dưới. Chặn hai đầu
-        # để màn hẹp vẫn đọc được và màn rộng không phình thành ô khổng lồ.
+        # phần của ô tìm kiếm. Chặn hai đầu để màn hẹp vẫn đọc được và màn rộng
+        # không phình thành ô khổng lồ.
         self.sel_pos.setMinimumWidth(240)
         self.sel_pos.setMaximumWidth(420)
 
         for w in (self.sel_pos, self.sel_dept, self.sel_status, self.sel_pool,
-                  self.sel_batch):
+                  self.sel_year, self.sel_batch):
             w.changed.connect(self._reload)
 
     def _build_toolbar(self, lay):
@@ -1538,30 +1552,56 @@ class CandidateDbTool(BaseTool):
 
     # -------------------------------------------------------------- dữ liệu
     def _reload(self):
-        # Nạp lại danh sách vị trí / bộ phận / batch (giữ lựa chọn cũ nếu còn).
+        # Nạp lại danh sách vị trí / bộ phận / năm (giữ lựa chọn cũ nếu còn).
         pos_opts = _position_options()
         dept_opts = _dept_options()
         self.sel_pos.set_options(pos_opts.keys())
         self.sel_dept.set_options(dept_opts.keys())
-        self.sel_batch.set_options(repo.list_batches())
+        years = repo.list_years()
+        self.sel_year.set_options([(str(y), y) for y in years])
+        # Lần đầu mở màn hình: tick sẵn năm mới nhất. Sau đó giữ nguyên lựa chọn
+        # của người dùng (kể cả 'All') mỗi lần tải lại.
+        if not getattr(self, "_year_defaulted", False):
+            self._year_defaulted = True
+            self._select_latest_year(years)
 
         pos_id = pos_opts.get(self.sel_pos.value())
         dept_id = dept_opts.get(self.sel_dept.value())
+        # Ô Batch đi theo Year + Position — nạp lại TRƯỚC khi truy vấn để batch
+        # không còn trong danh sách (vừa bỏ tick năm / đổi vị trí) tự bỏ tick.
+        self.sel_batch.set_options(
+            [(f"{y} · Batch {b}", (y, b))
+             for y, b in repo.list_year_batches(self.sel_year.values(), pos_id)])
 
         rows = repo.search_candidates(
             self.ent_kw.text(), pos_id, self.sel_status.value(),
-            department_id=dept_id, batch=self.sel_batch.value(),
-            pool_status=self.sel_pool.value())
+            department_id=dept_id, pool_status=self.sel_pool.value(),
+            years=self.sel_year.values(), batches=self.sel_batch.values())
         self._rows = rows
         self.table.set_rows(rows)
-        self.count_lbl.setText(
-            f"Showing {len(rows)} candidates · Total in DB: {repo.count_candidates()}")
+        self.count_lbl.setText(self._count_text_for(len(rows)))
+
+    def _count_text_for(self, shown):
+        """'Showing 12 candidates · Year 2026, 2027 · Total in DB: 340'."""
+        years = self.sel_year.labels()
+        year_txt = f"Year {', '.join(years)}" if years else "All years"
+        text = (f"Showing {shown} candidates · {year_txt} · "
+                f"Total in DB: {repo.count_candidates()}")
+        if years and not shown:
+            text += " · Try Year = All"
+        return text
+
+    def _select_latest_year(self, years=None):
+        """Tick đúng năm mới nhất có dữ liệu (không có dữ liệu → 'All')."""
+        years = repo.list_years() if years is None else years
+        self.sel_year.set_values(years[:1])
 
     def _clear_filters(self):
         self.ent_kw.clear()
         for w in (self.sel_pos, self.sel_dept, self.sel_status, self.sel_pool,
                   self.sel_batch):
             w.clear()
+        self._select_latest_year()
         self._reload()
 
     # Trạng thái tuyển dụng nằm ở ĐƠN ỨNG TUYỂN, không nằm ở ứng viên — nên mọi
@@ -2593,8 +2633,21 @@ class CandidateDbTool(BaseTool):
         candidate = {k: v for k, v in data.items() if k not in cls._APPLICATION_KEYS}
         return candidate, app
 
+    def _applied_date_ok(self, data) -> bool:
+        """Applied date để trống được; có giá trị thì phải là ngày yyyy-mm-dd
+        (kèm giờ được) — Year của đơn đọc từ ô này. Sai thì báo và giữ form mở."""
+        text = str(data.get("applied_at") or "").strip()
+        if not text or repo.is_iso_date(text):
+            return True
+        dialogs.warning(self._root, "Invalid applied date",
+                        f'"{text}" is not a valid date. Enter it as yyyy-mm-dd '
+                        "(for example 2026-12-28), or leave it empty.")
+        return False
+
     def _add(self):
         def _save(data):
+            if not self._applied_date_ok(data):
+                return False
             dups = repo.find_duplicates(data.get("email"), data.get("phone"))
             if dups and not self._confirm_duplicate(dups):
                 return False
@@ -2622,6 +2675,8 @@ class CandidateDbTool(BaseTool):
         current = repo.get_candidate_full(cid, app_id)
 
         def _save(data):
+            if not self._applied_date_ok(data):
+                return False
             dups = repo.find_duplicates(data.get("email"), data.get("phone"), exclude_id=cid)
             if dups and not self._confirm_duplicate(dups):
                 return False

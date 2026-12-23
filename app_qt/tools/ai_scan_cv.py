@@ -20,6 +20,7 @@ app.core.cv_screening; gọi Gemini ở app.core.ai_cv_scan.
 """
 import os
 import re
+from datetime import date
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -30,6 +31,7 @@ from app.core.ai_cv_scan import (
     _call_gemini, _Cancelled, append_rows_to_excel, done_folder_for,
     flatten_result, move_to_done, resolve_done_target,
 )
+from app.core.cv_scan import _batch_from_folder
 from app_qt import theme, widgets
 from app_qt.base_tool import BaseTool
 from app_qt.components import pool_dialog
@@ -51,6 +53,16 @@ _DO_NEW = "new"            # quét, lưu thành ứng viên mới (trừ khi AI 
 _DO_SEPARATE = "separate"  # quét, lưu thành ứng viên mới dù trùng liên hệ
 _DO_SCREEN = "screen"      # quét, thêm vào người đã có trong pool
 _DO_SCANNED = "scanned"    # không quét: đã chấm cho vị trí này → chỉ chuyển folder
+
+
+def _folder_batch(folder):
+    """Số batch từ tên thư mục CV: ưu tiên số đứng sau chữ "batch" ("2027 Batch 2"
+    → 2); không có chữ đó thì lấy cụm số đầu tiên; không có số nào → None."""
+    batch = _batch_from_folder(folder)
+    if batch is not None:
+        return batch
+    m = re.search(r"\d+", os.path.basename(os.path.normpath(folder)))
+    return int(m.group()) if m else None
 
 
 class AiScanCvTool(BaseTool):
@@ -177,15 +189,12 @@ class AiScanCvTool(BaseTool):
                       "position_id": pos["position_id"], "extra_prompt": extra})
         config.save(SECTION, saved)
 
-        # 'batch' = SỐ bóc ra từ tên thư mục chứa CV (vd "batch1" → 1). Không có
-        # số trong tên → để trống.
-        m = re.search(r"\d+", os.path.basename(os.path.normpath(folder)))
         self._job = {
             "api_key": api_key, "model": model, "jd": jd, "jd_hash": jd_hash,
             "extra": extra, "position_id": pos["position_id"],
             "pos_title": cv_screening.position_label(pos),
             "folder": folder, "done_dir": done_folder_for(folder),
-            "batch": int(m.group()) if m else None,
+            "batch": _folder_batch(folder),
         }
         self._precheck(files)
 
@@ -242,23 +251,35 @@ class AiScanCvTool(BaseTool):
             return
         self._scan(work, kept)
 
-    def _pool_notes(self, candidate_ids):
-        """{candidate_id: dòng cảnh báo vàng} — đơn ở vị trí đang quét sẽ ra sao."""
+    def _pool_notes(self, candidate_ids, new_file):
+        """{candidate_id: dòng cảnh báo vàng} — đơn ở vị trí đang quét sẽ ra sao.
+
+        `new_file`: CV này là file MỚI (chưa lưu) — khi đó đơn đang mở mà khác
+        năm hiện tại sẽ KHÔNG được dùng lại (xem cv_screening.save_scan_result).
+        """
         job = self._job
         notes = {}
         for cid in candidate_ids:
             app = repo.open_application(cid, job["position_id"])
-            if app is not None:
+            if app is None:
+                continue
+            status = app["status"] or "no status"
+            if new_file and repo.open_application_from_other_year(app):
+                year = repo.application_year(app["application_id"])
+                notes[cid] = (
+                    f"Has an open {year} application for {job['pos_title']} "
+                    f"({status}) — this CV starts a new application for "
+                    f"{date.today().year}; the {year} application stays as it is.")
+            else:
                 notes[cid] = (f"Already has an open application for {job['pos_title']} "
-                              f"({app['status'] or 'no status'}) — screening adds a new "
-                              "AI score to it; no new application is created.")
+                              f"({status}) — screening adds a new AI score to it; "
+                              "no new application is created.")
         return notes
 
     def _pool_entries(self, items, allow_export=False):
         """Mục của bảng cảnh báo từ [(plan, data AI hoặc None, matches)]."""
         ids = {row["candidate_id"] for _p, _d, matches in items for row, _r in matches}
         history = repo.application_history(ids)
-        notes = self._pool_notes(ids)
         entries = []
         for plan, data, matches in items:
             if data is not None:
@@ -271,6 +292,8 @@ class AiScanCvTool(BaseTool):
                 allowed.add(pool_dialog.SEPARATE)
             if allow_export:
                 allowed.add(pool_dialog.EXPORT)
+            notes = self._pool_notes({row["candidate_id"] for row, _r in matches},
+                                     new_file=plan["same_file_cv"] is None)
             entries.append({
                 "label": plan["name"], "sub": sub, "matches": matches,
                 "history": history, "allowed": allowed, "notes": notes,

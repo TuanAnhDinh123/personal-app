@@ -53,14 +53,14 @@ Mỗi đợt tuyển nhận hàng chục CV, đọc và tóm tắt từng cái m
 | *Cancel* | Dừng cả lượt, chưa gọi AI, không đổi gì |
 
 - Pool status *Do Not Contact* hoặc *Hired*: dải cảnh báo đỏ, mặc định *Skip*.
-- Người đã có đơn mở ở vị trí đang quét: dải vàng báo trước là chỉ thêm điểm AI vào đơn đó, không tạo đơn mới.
+- Người đã có đơn mở ở vị trí đang quét: dải vàng báo trước đơn sẽ ra sao — chỉ thêm điểm AI vào đơn đó, hoặc (file CV mới, đơn mở thuộc năm khác) tạo đơn mới cho năm nay.
 - *Set every row to* + *Apply to all* đặt cùng một lựa chọn cho mọi thẻ (thẻ nào không cho phép lựa chọn đó thì giữ nguyên).
 
 **Lưu khi *Screen & add***
 - Cùng file: dùng lại bản CV đã lưu — không thêm bản CV, không ghi đè hồ sơ; chỉ thêm đơn cho vị trí và một lượt chấm.
 - File khác: thêm **bản CV mới**, hồ sơ cập nhật theo bản mới (ô AI đọc trống thì giữ giá trị cũ); bản CV cũ giữ nguyên.
 - Đơn ở vị trí khác, trạng thái, phỏng vấn và điểm cũ giữ nguyên.
-- Cùng vị trí: đơn cũ **còn mở** → dùng lại đơn đó, chỉ thêm lượt chấm. Đơn cũ **đã đóng** → tạo đơn mới (tính là apply thêm một lần). Đơn đã đóng khi có `closed_at`, hoặc status không còn bước kế tiếp (*Not Proceed*, *Ready To Hire*…), hoặc result là *Fail* / *Withdraw* / *Not proceed*.
+- Cùng vị trí: đơn cũ **còn mở** → dùng lại đơn đó, chỉ thêm lượt chấm; riêng **file CV mới** mà đơn mở có *Year* ([candidate_management.md](candidate_management.md)) khác năm hiện tại → tạo đơn mới, đơn cũ giữ nguyên. Đơn cũ **đã đóng** → tạo đơn mới (tính là apply thêm một lần). Đơn đã đóng khi có `closed_at`, hoặc status không còn bước kế tiếp (*Not Proceed*, *Ready To Hire*…), hoặc result là *Fail* / *Withdraw* / *Not proceed*.
 
 **Trùng chỉ phát hiện được sau khi AI đọc** (CV ảnh scan, hoặc email/SĐT AI đọc khác bước kiểm tra): không tự ghi vào ai. Cuối lượt hỏi bằng cùng bảng, dùng lại kết quả AI đã có (không gọi AI lại). File chỉ chuyển sang `_scanned` sau khi đã lưu hoặc xuất Excel; *Skip*/*Cancel* thì file ở lại thư mục gốc, quét lại sẽ được hỏi lại.
 
@@ -68,7 +68,7 @@ Mỗi đợt tuyển nhận hàng chục CV, đọc và tóm tắt từng cái m
 - CV không trùng ai được lưu thẳng vào DB, không qua bước duyệt.
 - Hai file giống hệt nhau trong cùng thư mục: file sau bị bỏ qua.
 - Mỗi lượt chấm được **lưu thêm, không ghi đè**, kèm ngày, model và bản JD đã dùng.
-- *Batch* = số trong tên thư mục CV (`batch 2` → 2).
+- *Batch* = số đứng sau chữ "batch" trong tên thư mục CV (`Batch 2`, `2027 Batch 2` → 2); không có chữ đó thì lấy cụm số đầu tiên. Batch đã lưu không bị sửa. Năm của batch lấy theo *Year* của đơn.
 - *Source* của hồ sơ được đánh dấu `AI CV Scan`; sàn cung cấp CV điền sau bằng *Update source* ([candidate_management.md](candidate_management.md)).
 - Quét lần lượt từng CV; CV nào xong là lưu và chuyển thư mục ngay, nên dừng giữa chừng không mất tiến độ.
 - Chấm lại người đã có trong pool mà không cần file trong thư mục: *Screen for another position* ở [candidate_management.md](candidate_management.md).

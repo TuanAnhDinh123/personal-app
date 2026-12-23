@@ -11,18 +11,18 @@ Theo dõi ứng viên qua từng bước tuyển dụng ở **một danh sách d
 ## 2. Input
 
 - Hồ sơ vào từ [AI CV Scan](cv_scan.md) (chủ yếu) hoặc nhập tay (nút **⋮** → *Add*).
-- Bộ lọc: ô tìm toàn văn · *Position · Department · Status · Pool · Batch*.
+- Bộ lọc: ô tìm toàn văn · *Position · Department · Status · Pool* (chọn một) · *Year · Batch* (chọn nhiều).
 
 ## 3. Output
 
-- Bảng ứng viên, mỗi người một dòng; cột *CV file* là link mở thẳng file CV; cột *Applications* = tổng số đơn của người đó.
+- Bảng ứng viên, mỗi người một dòng; cột *CV file* là link mở thẳng file CV (bản CV mới nhất); cột *Applications* = tổng số đơn của người đó; cột *Year* và *Batch* của đơn đang hiện (chỉ xem).
 - Dữ liệu đã cập nhật: trạng thái, nguồn CV, nhận xét từng vòng phỏng vấn; đơn và điểm AI mới khi chấm cho vị trí khác.
 
 ## 4. Các bước
 
 | Việc | Cách làm |
 |---|---|
-| Tìm / lọc | Gõ ô tìm kiếm (Enter) và chọn bộ lọc; *Reset* để xóa lọc |
+| Tìm / lọc | Gõ ô tìm kiếm (Enter) và chọn bộ lọc; *Year* / *Batch*: tick nhiều dòng, bảng tải lại khi đóng danh sách; *Reset* để xóa lọc |
 | Sửa / xóa hồ sơ | Double-click dòng → form đầy đủ; *Delete* nằm trong form |
 | Nhập nhận xét phỏng vấn | Chuột phải → *Update feedback* (1 dòng) |
 | Đổi trạng thái hàng loạt | Chuột phải → *Update status* |
@@ -36,7 +36,18 @@ Theo dõi ứng viên qua từng bước tuyển dụng ở **một danh sách d
 
 ## 5. Quy tắc nghiệp vụ
 
-**Dòng hiện đơn nào** — một người có thể có nhiều đơn (nhiều vị trí, hoặc apply lại). Lọc *Position / Department / Status*: dòng hiện đơn **mới nhất khớp tất cả** các bộ lọc đó; người không có đơn nào khớp thì không hiện. Không lọc theo đơn thì hiện đơn mới nhất. *Score* là điểm AI của đơn đang hiện (chưa có thì lượt mới nhất cùng vị trí).
+**Dòng hiện đơn nào** — một người có thể có nhiều đơn (nhiều vị trí, hoặc apply lại). Lọc *Position / Department / Status / Year / Batch*: dòng hiện đơn **mới nhất khớp tất cả** các bộ lọc đó; người không có đơn nào khớp thì không hiện. Không lọc theo đơn thì hiện đơn mới nhất. *Score* là điểm AI của đơn đang hiện (chưa có thì lượt mới nhất cùng vị trí).
+
+**Year** — HR đánh số batch lại từ 1 mỗi năm, nên batch luôn đi kèm năm. Year của đơn = năm *Applied date*; trống hoặc sai dạng thì năm nhận CV của đơn (đơn không gắn CV thì CV mới nhất), rồi năm vào pool. Người chưa có đơn: năm nhận CV mới nhất, rồi năm vào pool. Không xác định được thì để trống, chỉ hiện khi Year là *All*. Quét CV trễ (CV nhận cuối năm, quét đầu năm sau) thì sửa *Applied date* trong form sửa hồ sơ, Year đổi theo.
+
+**Batch** — số batch của CV gắn với đơn đang hiện (đơn không gắn CV thì CV mới nhất). Đơn dùng lại CV của năm trước (Year của đơn lớn hơn năm nhận CV) → *Batch* để trống. *Export to Excel* ghi cùng giá trị.
+
+**Bộ lọc Year / Batch**
+- Chọn nhiều giá trị; không tick gì = tất cả; dòng *— All —* bỏ hết tick. Trong một ô chỉ cần khớp một giá trị đã tick; giữa các ô phải khớp tất cả.
+- *Year* liệt kê các năm có dữ liệu, mới nhất trước. *Batch* chỉ liệt kê batch có trong các *Year* và *Position* đang chọn, nhãn kèm năm (*2027 · Batch 1*), năm mới trước, trong năm batch lớn trước. Một lựa chọn batch là cặp năm–số: tick *2026 · Batch 5* và *2027 · Batch 1* không kéo theo *2026 · Batch 1*.
+- Đổi *Year* hoặc *Position*: batch không còn trong danh sách tự bỏ tick, batch còn lại giữ nguyên.
+- Mở màn hình lần đầu trong phiên: *Year* tick sẵn năm mới nhất. *Reset* về năm đó và bỏ hết tick *Batch*. Sau đó giữ lựa chọn của người dùng (kể cả *All*) khi bảng tải lại.
+- Dòng đếm ghi rõ năm (*Showing 12 candidates · Year 2027, 2026 · Total in DB: 340*); đang lọc năm mà không có kết quả thì gợi ý *Try Year = All*.
 
 **Mọi thao tác trên dòng áp lên đơn đang hiện**: *Update status / source / feedback*, *Send email* (tên vị trí, mẫu mail, lịch sử liên hệ), *Export to Excel*, form sửa khi double-click. Đổi trạng thái lúc đang lọc vị trí A không đụng tới đơn ở vị trí B.
 
@@ -62,7 +73,7 @@ Theo dõi ứng viên qua từng bước tuyển dụng ở **một danh sách d
 
 **Dữ liệu chung:**
 - Trạng thái nằm trên **đơn ứng tuyển** (ứng viên × vị trí).
-- Không sửa tay các cột do máy sinh: *Batch · ID · Score · AI Evaluation*.
+- Không sửa tay các cột do máy sinh: *Year · Batch · ID · Score · AI Evaluation* (Year sửa gián tiếp qua *Applied date*).
 - Thêm/sửa mà **trùng email hoặc SĐT** với người đã có → app cảnh báo, người dùng quyết định có lưu không. SĐT so theo dạng chuẩn hóa (`+84`/`84` đầu số coi như `0`).
 - *Last edited by* trong *View details* cho biết ai sửa gần nhất.
 - Danh sách trạng thái, pool, nguồn: [db_design.md — Giá trị cố định](../technical/db_design.md#giá-trị-cố-định).
@@ -72,11 +83,12 @@ Theo dõi ứng viên qua từng bước tuyển dụng ở **một danh sách d
 | Tình huống | Xử lý |
 |---|---|
 | Ứng viên chưa gắn CV, hoặc file CV đã bị chuyển/đổi tên | Bấm link → app mời chọn lại file và lưu đường dẫn mới |
+| Form thêm/sửa: *Applied date* có giá trị nhưng không phải ngày `yyyy-mm-dd` (kèm giờ được) | Báo lỗi, giữ form mở, không lưu. Để trống vẫn lưu được |
 | Người phỏng vấn đã lưu không còn trong danh sách nhân viên (khách mời, đã nghỉ) | Vẫn hiện đúng tên, chỉ không liên kết với nhân viên |
 | *Screen for another position*: mất file CV, chưa có CV, hoặc file không phải PDF | Bỏ qua người đó, vẫn chạy những người còn lại; cuối lượt báo tên từng người |
 | *Screen for another position*: chưa có API key / vị trí không có JD | Báo lỗi, không chạy |
 
 ## 7. Liên quan
 
-- Code: [candidate_db.py](../../app_qt/tools/candidate_db.py) · [cv_repository.py](../../app/core/cv_repository.py) · [cv_screening.py](../../app/core/cv_screening.py) · [pool_dialog.py](../../app_qt/components/pool_dialog.py)
+- Code: [candidate_db.py](../../app_qt/tools/candidate_db.py) · [cv_repository.py](../../app/core/cv_repository.py) (quy tắc Year/Batch: `_sql_period_year` / `_sql_period_batch`) · [cv_screening.py](../../app/core/cv_screening.py) · [pool_dialog.py](../../app_qt/components/pool_dialog.py) · [widgets.py](../../app_qt/widgets.py) (`MultiFilterSelect`)
 - Bảng: `candidates` · `applications` · `candidate_evaluations` · `candidate_activities` · `interviews` · `interview_feedbacks` — [db_design.md](../technical/db_design.md#a--tuyển-dụng)

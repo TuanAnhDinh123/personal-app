@@ -1318,17 +1318,94 @@ CANDIDATE_SEARCH_FIELDS = [
     "c.skills_text", "c.source", "c.note",
 ]
 
+# ─────────────── NĂM TUYỂN DỤNG (Year) & BATCH CỦA MỘT ĐƠN ───────────────
+#
+# HR đánh số batch lại từ 1 mỗi năm, nên batch chỉ có nghĩa khi đi kèm năm. Quy
+# tắc tính nằm DUY NHẤT ở các hàm dưới đây; cột Year/Batch, bộ lọc và danh sách
+# lựa chọn đều sinh SQL từ đây. Chỉ tính lúc truy vấn, không lưu cột nào.
+#
+#   Year  = năm của applications.applied_at; trống/sai dạng → năm received_at
+#           của CV của đơn (đơn không có cv_id thì CV mới nhất) → năm
+#           candidates.first_seen_at. Ứng viên chưa có đơn: CV mới nhất →
+#           first_seen_at. Không xác định được → NULL.
+#   Batch = candidate_cvs.batch của CV nói trên; để NULL khi Year của đơn LỚN
+#           HƠN năm nhận CV đó (đơn mới dùng lại CV cũ — số batch thuộc đợt của
+#           năm trước).
+#
+# Các hàm nhận BÍ DANH bảng: `app` = applications (NULL được — ứng viên chưa có
+# đơn), `cv` = candidate_cvs nối theo COALESCE(app.cv_id, c.latest_cv_id),
+# `cand` = candidates.
+
+def _sql_year_of(expr: str) -> str:
+    """Năm (INTEGER) của một cột ngày dạng yyyy-mm-dd (có thể kèm giờ); sai dạng → NULL."""
+    return (f"(CASE WHEN {expr} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'"
+            f" AND date(substr({expr}, 1, 10)) IS NOT NULL"
+            f" THEN CAST(substr({expr}, 1, 4) AS INTEGER) END)")
+
+
+def _sql_period_year(app: str = "a", cv: str = "acv", cand: str = "c") -> str:
+    """Biểu thức Year của đơn `app` (xem quy tắc ở trên)."""
+    return (f"COALESCE({_sql_year_of(app + '.applied_at')}, "
+            f"{_sql_year_of(cv + '.received_at')}, "
+            f"{_sql_year_of(cand + '.first_seen_at')})")
+
+
+def _sql_period_batch(app: str = "a", cv: str = "acv", cand: str = "c") -> str:
+    """Biểu thức Batch của đơn `app` (xem quy tắc ở trên)."""
+    return (f"(CASE WHEN {_sql_period_year(app, cv, cand)} > "
+            f"{_sql_year_of(cv + '.received_at')} THEN NULL ELSE {cv}.batch END)")
+
+
+def _sql_cv_join(app: str, cv: str, cand: str = "c") -> str:
+    """LEFT JOIN bản CV dùng để tính Year/Batch của đơn `app`."""
+    return (f"LEFT JOIN candidate_cvs {cv} "
+            f"ON {cv}.cv_id = COALESCE({app}.cv_id, {cand}.latest_cv_id)")
+
+
+# Mọi "kỳ" có thể hiện trên bảng: mỗi đơn một dòng, ứng viên chưa có đơn một
+# dòng (a.* NULL) — nguồn cho danh sách lựa chọn Year/Batch.
+_PERIOD_FROM = f"""
+FROM candidates c
+LEFT JOIN applications a ON a.candidate_id = c.candidate_id
+{_sql_cv_join("a", "acv")}
+"""
+
+
+def _period_conds(years, batches, app: str, cv: str):
+    """Điều kiện SQL (mở đầu "AND") + tham số cho bộ lọc Year và Batch.
+
+    `years`: các năm đã tick (khớp MỘT trong số đó). `batches`: các cặp
+    (year, batch) đã tick — so theo CẶP, chọn 2026·5 và 2027·1 không kéo theo
+    2026·1 hay 2027·5. Danh sách rỗng = không lọc.
+    """
+    conds, params = [], []
+    year = _sql_period_year(app, cv)
+    if years:
+        conds.append(f"AND {year} IN ({','.join('?' * len(years))})")
+        params += [int(y) for y in years]
+    if batches:
+        batch = _sql_period_batch(app, cv)
+        conds.append("AND (" + " OR ".join(
+            f"({year} = ? AND {batch} = ?)" for _ in batches) + ")")
+        for y, b in batches:
+            params += [int(y), int(b)]
+    return conds, params
+
+
 def _candidate_select(app_filter: str = "") -> str:
     """Câu SELECT một dòng = một ứng viên + MỘT đơn ứng tuyển + lượt AI chấm.
 
     Đơn được chọn = đơn MỚI NHẤT thỏa `app_filter` (điều kiện SQL trên bí danh
-    `x` = applications, `xp` = positions của đơn đó, mở đầu bằng "AND"). Không
-    truyền điều kiện thì là đơn mới nhất. Lọc theo vị trí/bộ phận/trạng thái phải
-    đặt ở đây chứ không ở WHERE ngoài: một người có đơn A (cũ) và đơn B (mới),
-    lọc A thì phải ra đơn A, không phải loại người đó vì đơn mới nhất là B.
+    `x` = applications, `xp` = positions của đơn đó, `xc` = CV dùng tính
+    Year/Batch của đơn đó, mở đầu bằng "AND"). Không truyền điều kiện thì là đơn
+    mới nhất. Lọc theo vị trí/bộ phận/trạng thái/năm/batch phải đặt ở đây chứ
+    không ở WHERE ngoài: một người có đơn A (cũ) và đơn B (mới), lọc A thì phải
+    ra đơn A, không phải loại người đó vì đơn mới nhất là B.
 
     Ứng viên chưa có đơn nào vẫn có dòng (các cột của đơn để trống). Điểm AI lấy
     lượt chấm của chính đơn đang hiện; chưa có thì lượt mới nhất cùng vị trí.
+    Year/Batch theo CV của đơn đang hiện (`acv`); link file CV (`cv_file_path`)
+    vẫn là bản CV mới nhất.
     """
     return f"""
 SELECT c.*,
@@ -1336,7 +1413,8 @@ SELECT c.*,
        a.applied_at, a.origin, a.phone_screen_date,
        a.source AS application_source, a.note AS application_note,
        p.position_title, p.department_id, d.department_name,
-       cv.batch, cv.received_at, cv.file_path AS cv_file_path,
+       {_sql_period_year()} AS year, {_sql_period_batch()} AS batch,
+       cv.received_at, cv.file_path AS cv_file_path,
        e.ai_score, e.rule_score, e.evaluated_at,
        e.summary AS fit_summary, e.strengths, e.weaknesses,
        (SELECT COUNT(*) FROM applications x WHERE x.candidate_id = c.candidate_id)
@@ -1349,11 +1427,13 @@ FROM candidates c
 LEFT JOIN applications a ON a.application_id = (
         SELECT x.application_id FROM applications x
         LEFT JOIN positions xp ON xp.position_id = x.position_id
+        {_sql_cv_join("x", "xc")}
         WHERE x.candidate_id = c.candidate_id {app_filter}
         ORDER BY COALESCE(x.applied_at, '') DESC, x.application_id DESC LIMIT 1)
 LEFT JOIN positions p     ON p.position_id = a.position_id
 LEFT JOIN departments d   ON d.department_id = p.department_id
 LEFT JOIN candidate_cvs cv ON cv.cv_id = COALESCE(c.latest_cv_id, a.cv_id)
+{_sql_cv_join("a", "acv")}
 LEFT JOIN candidate_evaluations e ON e.evaluation_id = COALESCE(
         (SELECT y.evaluation_id FROM candidate_evaluations y
           WHERE y.application_id = a.application_id
@@ -1369,26 +1449,62 @@ LEFT JOIN candidate_evaluations e ON e.evaluation_id = COALESCE(
 _CANDIDATE_SELECT = _candidate_select()
 
 
-def list_batches():
-    """Các 'batch' (đợt quét) khác nhau đang có trong DB."""
+def list_years() -> list[int]:
+    """Các năm tuyển dụng (Year) đang có dữ liệu, mới nhất trước."""
     with get_connection() as conn:
         rows = conn.execute(
-            "SELECT DISTINCT batch FROM candidate_cvs "
-            "WHERE batch IS NOT NULL ORDER BY batch").fetchall()
-    return [r["batch"] for r in rows]
+            f"SELECT DISTINCT {_sql_period_year()} AS y {_PERIOD_FROM} "
+            "ORDER BY y DESC").fetchall()
+    return [r["y"] for r in rows if r["y"] is not None]
+
+
+def list_year_batches(years=(), position_id=None) -> list[tuple[int, int]]:
+    """Các cặp (year, batch) đang có, trong các năm `years` (rỗng = mọi năm) và
+    vị trí `position_id` (None = mọi vị trí). Năm mới trước, trong năm thì số
+    batch lớn trước. Cặp thiếu năm hoặc thiếu batch bị bỏ."""
+    year, batch = _sql_period_year(), _sql_period_batch()
+    sql = [f"SELECT DISTINCT {year} AS y, {batch} AS b {_PERIOD_FROM} WHERE 1=1"]
+    params: list = []
+    if years:
+        sql.append(f"AND {year} IN ({','.join('?' * len(years))})")
+        params += [int(y) for y in years]
+    if position_id:
+        sql.append("AND a.position_id = ?")
+        params.append(position_id)
+    sql.append("ORDER BY y DESC, b DESC")
+    with get_connection() as conn:
+        rows = conn.execute(" ".join(sql), params).fetchall()
+    return [(r["y"], r["b"]) for r in rows
+            if r["y"] is not None and r["b"] is not None]
+
+
+def application_year(application_id):
+    """Year của một đơn theo quy tắc chung (None nếu không xác định được)."""
+    with get_connection() as conn:
+        row = conn.execute(
+            f"SELECT {_sql_period_year()} AS y FROM applications a "
+            "JOIN candidates c ON c.candidate_id = a.candidate_id "
+            f"{_sql_cv_join('a', 'acv')} WHERE a.application_id = ?",
+            (application_id,)).fetchone()
+    return row["y"] if row is not None else None
 
 
 def search_candidates(keyword: str = "", position_id=None, status: str = "",
-                      department_id=None, batch: str = "", pool_status: str = ""):
+                      department_id=None, pool_status: str = "",
+                      years=(), batches=()):
     """Tìm ứng viên — một dòng = một người, kèm MỘT đơn ứng tuyển.
 
     Từ khóa tách theo khoảng trắng → mỗi từ (token) phải khớp ÍT NHẤT một cột
     text (LIKE, khớp chuỗi con); các token ghép AND với nhau.
 
-    Vị trí / bộ phận / trạng thái lọc ở cấp ĐƠN: dòng hiện đơn mới nhất khớp TẤT
-    CẢ các điều kiện đó, người không có đơn nào khớp thì bị loại. Không lọc theo
-    đơn thì hiện đơn mới nhất. Mọi thao tác trên dòng áp lên `application_id`
-    của đơn đang hiện.
+    Vị trí / bộ phận / trạng thái / năm / batch lọc ở cấp ĐƠN: dòng hiện đơn mới
+    nhất khớp TẤT CẢ các điều kiện đó, người không có đơn nào khớp thì bị loại.
+    `years` là các năm đã tick, `batches` các cặp (year, batch) đã tick — trong
+    một bộ lọc chỉ cần khớp MỘT giá trị. Không lọc theo đơn thì hiện đơn mới
+    nhất. Mọi thao tác trên dòng áp lên `application_id` của đơn đang hiện.
+
+    Ứng viên CHƯA CÓ ĐƠN NÀO: bị loại khi lọc vị trí/bộ phận/trạng thái; khi chỉ
+    lọc năm/batch thì xét theo Year/Batch của chính họ (CV mới nhất, ngày vào pool).
     """
     app_conds, app_params = [], []
     if position_id:
@@ -1400,12 +1516,19 @@ def search_candidates(keyword: str = "", position_id=None, status: str = "",
     if status:
         app_conds.append("AND x.status = ?")
         app_params.append(status)
+    period_conds, period_params = _period_conds(years, batches, "x", "xc")
     # Tham số của điều kiện chọn đơn nằm trong JOIN, đứng TRƯỚC WHERE trong câu
     # SQL → phải đứng trước trong danh sách tham số.
-    sql = [_candidate_select(" ".join(app_conds)), "WHERE 1=1"]
-    params: list = list(app_params)
+    sql = [_candidate_select(" ".join(app_conds + period_conds)), "WHERE 1=1"]
+    params: list = app_params + period_params
     if app_conds:
         sql.append("AND a.application_id IS NOT NULL")
+    elif period_conds:
+        own_conds, own_params = _period_conds(years, batches, "a", "acv")
+        sql.append("AND (a.application_id IS NOT NULL OR (NOT EXISTS ("
+                   "SELECT 1 FROM applications z WHERE z.candidate_id = c.candidate_id) "
+                   + " ".join(own_conds) + "))")
+        params += own_params
     kw = (keyword or "").strip()
     if kw:
         ors = " OR ".join(f"{col} LIKE ?" for col in CANDIDATE_SEARCH_FIELDS)
@@ -1415,13 +1538,6 @@ def search_candidates(keyword: str = "", position_id=None, status: str = "",
     if pool_status:
         sql.append("AND c.pool_status = ?")
         params.append(pool_status)
-    if batch not in (None, ""):
-        try:
-            batch = int(batch)
-        except (TypeError, ValueError):
-            pass
-        sql.append("AND cv.batch = ?")
-        params.append(batch)
     sql.append("ORDER BY c.candidate_id DESC")
     with get_connection() as conn:
         return conn.execute(" ".join(sql), params).fetchall()
@@ -1787,6 +1903,25 @@ def parse_date(value):
         return None
 
 
+_ISO_DATETIME_FORMATS = ["%Y-%m-%d", "%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"]
+
+
+def is_iso_date(value) -> bool:
+    """Chuỗi có phải ngày hợp lệ dạng yyyy-mm-dd (có thể kèm giờ HH:MM[:SS]) không.
+
+    Dùng để chặn ngày nhập tay sai dạng ở các cột mà Year đọc ra (applied_at):
+    quy tắc Year chỉ hiểu dạng ISO nên giá trị khác sẽ âm thầm rơi về năm khác.
+    """
+    text = str(value or "").strip()
+    for fmt in _ISO_DATETIME_FORMATS:
+        try:
+            datetime.strptime(text, fmt)
+            return True
+        except ValueError:
+            continue
+    return False
+
+
 def sync_experience_years(candidate_id, cv_id=None) -> dict:
     """Tính lại số năm kinh nghiệm TỪ DÒNG THỜI GIAN rồi ghi đè ảnh chụp.
 
@@ -2035,16 +2170,31 @@ def open_application(candidate_id, position_id):
     return next((r for r in rows if not is_application_closed(r)), None)
 
 
-def ensure_application(candidate_id, position_id, data: dict | None = None) -> int:
+def open_application_from_other_year(app) -> bool:
+    """Đơn `app` (đang mở) có Year KHÁC năm hiện tại không.
+
+    Year không xác định được thì coi như cùng năm (dùng lại đơn).
+    """
+    year = application_year(app["application_id"]) if app is not None else None
+    return year is not None and year != datetime.now().year
+
+
+def ensure_application(candidate_id, position_id, data: dict | None = None,
+                       renew_other_year: bool = False) -> int:
     """Lấy đơn còn mở của (ứng viên, vị trí) — không có thì tạo đơn mới.
 
     Đơn còn mở thì dùng lại nguyên trạng (không đổi `applied_at`, `cv_id`), nên
     chấm lại CV của một người cho cùng vị trí không sinh thêm đơn. Đơn cũ đã
     đóng (`is_application_closed`) thì tạo đơn mới — tính là apply thêm một lần,
     lịch sử đơn cũ giữ nguyên.
+
+    `renew_other_year=True` (quét một file CV MỚI): đơn còn mở nhưng Year khác
+    năm hiện tại cũng tạo đơn mới, đơn cũ giữ nguyên — đợt tuyển năm nay không
+    dồn vào đơn của năm trước.
     """
     row = open_application(candidate_id, position_id)
-    if row is not None:
+    if row is not None and not (renew_other_year
+                                and open_application_from_other_year(row)):
         return row["application_id"]
     payload = dict(data or {})
     payload.update({"candidate_id": candidate_id, "position_id": position_id})

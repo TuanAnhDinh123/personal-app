@@ -8,6 +8,7 @@ Khác biệt với bản Tk: mỗi hàm nhận `parent` là QWidget CÓ SẴN la
 (QVBoxLayout). Widget tự thêm mình vào layout đó — y như .pack() trước đây.
 """
 import os
+import time
 import unicodedata
 
 from PySide6.QtCore import (
@@ -17,8 +18,9 @@ from PySide6.QtGui import QColor, QIcon, QImage, QMouseEvent, QPainter, QPen, QP
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication, QCalendarWidget, QCheckBox, QComboBox, QCompleter, QDateEdit,
-    QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QStyle,
-    QStyleOptionComboBox, QTextEdit, QVBoxLayout, QWidget,
+    QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QPushButton, QStyle, QStyleOptionComboBox, QTextEdit,
+    QVBoxLayout, QWidget,
 )
 
 from app_qt import theme
@@ -812,6 +814,277 @@ class FilterSelect(QWidget):
         self.float_lbl.adjustSize()
         self.float_lbl.move(13, 7)
         super().resizeEvent(e)
+
+
+class _SummaryCombo(ComboBox):
+    """Ô thu gọn của MultiFilterSelect: chỉ để HIỂN THỊ (giữ nguyên kiểu dáng
+    QComboBox theo QSS), mọi lần "bung" đều chuyển sang danh sách tick riêng."""
+
+    def __init__(self, owner, parent=None):
+        super().__init__(parent)
+        self._owner = owner
+
+    def showPopup(self):
+        self._owner.open_popup()
+
+    def hidePopup(self):
+        pass
+
+    def keyPressEvent(self, e):
+        # Phím mở danh sách như QComboBox; phím khác (mũi tên trái/phải, chữ
+        # cái…) bỏ qua — QComboBox gốc sẽ đổi mục đang chọn của ô hiển thị.
+        if e.key() in (Qt.Key_Down, Qt.Key_Up, Qt.Key_Space, Qt.Key_Return,
+                       Qt.Key_Enter, Qt.Key_F4):
+            self._owner.open_popup()
+            return
+        e.ignore()
+
+
+class _CheckList(QListWidget):
+    """Danh sách tick bên trong popup của MultiFilterSelect.
+
+    Bấm chuột vào dòng hoặc Space ở dòng đang trỏ → phát `toggled`, KHÔNG đóng.
+    Esc / Enter / Tab → đóng popup chứa nó.
+    """
+
+    toggled = Signal(int)   # hàng vừa bấm / Space
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        # Dùng chung kiểu dáng với popup gợi ý của SearchableComboBox (theme.qss).
+        self.setObjectName("ComboPopup")
+        self.setSelectionMode(QListWidget.SingleSelection)
+        self.setUniformItemSizes(True)
+        self.setMouseTracking(True)
+
+    def mousePressEvent(self, e):
+        item = self.itemAt(e.position().toPoint())
+        if item is None:
+            return
+        self.setCurrentItem(item)
+        self.toggled.emit(self.row(item))
+
+    def mouseDoubleClickEvent(self, e):
+        # Nhấn đúp = hai lần bấm: lần thứ hai cũng phải đảo tick.
+        self.mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        pass                              # tránh QListWidget đổi lựa chọn lần nữa
+
+    def mouseMoveEvent(self, e):
+        item = self.itemAt(e.position().toPoint())
+        if item is not None:
+            self.setCurrentItem(item)     # rê chuột tô sáng như menu
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Space:
+            if self.currentRow() >= 0:
+                self.toggled.emit(self.currentRow())
+            return
+        if e.key() in (Qt.Key_Escape, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Tab,
+                       Qt.Key_Backtab):
+            self.window().hide()
+            return
+        super().keyPressEvent(e)
+
+
+class _CheckPopup(QFrame):
+    """Cửa sổ Qt.Popup chứa `_CheckList`.
+
+    Qt tự đóng popup khi bấm ra ngoài (QWidget.mousePressEvent của chính khung
+    này). Nền khung trong suốt để góc bo của danh sách (QSS) không lòi góc vuông.
+    """
+
+    closed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent, Qt.Popup | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.list = _CheckList(self)
+        lay.addWidget(self.list)
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        self.closed.emit()
+
+
+class MultiFilterSelect(QWidget):
+    """Ô lọc CHỌN NHIỀU — trông như FilterSelect (nhãn nổi, viền, chiều cao).
+
+    • Bấm vào → bung danh sách có ô tick. Tick/bỏ tick không đóng danh sách;
+      đóng khi bấm ra ngoài, Esc hoặc Enter.
+    • Dòng đầu "— All —" bỏ hết tick. Không tick gì = 'tất cả'.
+    • Ô thu gọn: 1 giá trị → giá trị đó; nhiều giá trị → "2026, 2027", không
+      đủ chỗ thì "3 selected". Tooltip liệt kê đủ.
+
+    Phát `changed` MỘT lần khi danh sách đóng mà lựa chọn khác lúc mở — không
+    phát theo từng tick. Đổi options/lựa chọn bằng code không phát tín hiệu.
+
+    Mỗi option là (nhãn, giá trị); giá trị là thứ bên gọi dùng để lọc (vd cặp
+    (year, batch)), nhãn chỉ để hiển thị.
+        .set_options(items)  – nạp danh sách, giữ các giá trị đang tick còn có
+        .values()            – list giá trị đang tick (theo thứ tự option)
+        .set_values(values)  – tick sẵn bằng code
+        .clear()             – về 'tất cả'
+    """
+
+    changed = Signal()
+    _ALL = FilterSelect._ALL
+    _MAX_ROWS = 12          # số dòng tối đa nhìn thấy trước khi phải cuộn
+
+    def __init__(self, title, parent=None):
+        super().__init__(parent)
+        self._title = title
+        self._options = []          # [(nhãn, giá trị)]
+        self._checked = set()       # giá trị đang tick
+        self._at_open = None        # lựa chọn lúc bung danh sách
+        self.setFixedHeight(54)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+        self.combo = _SummaryCombo(self, self)
+        self.combo.setPlaceholderText(title)
+        lay.addWidget(self.combo)
+
+        self.float_lbl = QLabel(title, self)
+        self.float_lbl.setObjectName("FloatLabel")
+        self.float_lbl.hide()
+
+        self._popup = _CheckPopup(self)
+        self._popup.list.toggled.connect(self._on_toggled)
+        self._popup.closed.connect(self._on_closed)
+        self._closed_at = 0.0       # lúc popup vừa đóng (time.monotonic)
+
+    # ------------------------------------------------------------ API
+    def set_options(self, items):
+        """`items`: list (nhãn, giá trị) hoặc list nhãn (giá trị = nhãn)."""
+        self._options = [(str(it[0]), it[1]) if isinstance(it, tuple) else (str(it), it)
+                         for it in items]
+        present = {v for _l, v in self._options}
+        self._checked &= present
+        self._sync()
+
+    def values(self):
+        return [v for _l, v in self._options if v in self._checked]
+
+    def labels(self):
+        return [lbl for lbl, v in self._options if v in self._checked]
+
+    def set_values(self, values):
+        present = {v for _l, v in self._options}
+        self._checked = {v for v in values if v in present}
+        self._sync()
+
+    def clear(self):
+        self._checked = set()
+        self._sync()
+
+    # ------------------------------------------------------------ popup
+    def open_popup(self):
+        # Bấm lên chính ô này để đóng popup: Qt đóng popup rồi vẫn chuyển cú
+        # bấm đó cho ô → không chặn thì danh sách bung lại ngay lập tức.
+        if self._popup.isVisible() or time.monotonic() - self._closed_at < 0.25:
+            return
+        self._at_open = set(self._checked)
+        self._fill_popup()
+        self._place_popup()
+        self._popup.show()
+        self._popup.list.setFocus()
+
+    def _fill_popup(self):
+        lst = self._popup.list
+        lst.clear()
+        for text in [self._ALL] + [lbl for lbl, _v in self._options]:
+            item = QListWidgetItem(text)
+            # Không bật ItemIsUserCheckable: Qt sẽ tự đảo tick khi bấm đúng ô
+            # vuông, cộng với việc tự đảo ở mousePressEvent thành ra đảo hai lần.
+            item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            lst.addItem(item)
+        self._paint_checks()
+        lst.setCurrentRow(0)
+
+    def _paint_checks(self):
+        lst = self._popup.list
+        # "— All —" hiện tick khi không chọn gì (= đang lọc tất cả).
+        lst.item(0).setCheckState(Qt.Unchecked if self._checked else Qt.Checked)
+        for i, (_lbl, v) in enumerate(self._options, start=1):
+            lst.item(i).setCheckState(Qt.Checked if v in self._checked else Qt.Unchecked)
+
+    def _place_popup(self):
+        lst = self._popup.list
+        fm = lst.fontMetrics()
+        longest = max((fm.horizontalAdvance(lst.item(i).text())
+                       for i in range(lst.count())), default=0)
+        # Đệm item + ô tick + viền/đệm popup + thanh cuộn khi danh sách dài.
+        width = max(self.combo.width(),
+                    longest + 72 + self.style().pixelMetric(QStyle.PM_ScrollBarExtent))
+        row_h = max(lst.sizeHintForRow(0), fm.height() + 12)
+        height = row_h * min(lst.count(), self._MAX_ROWS) + 12
+        pos = self.combo.mapToGlobal(self.combo.rect().bottomLeft())
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is not None:
+            area = screen.availableGeometry()
+            width = min(width, area.width() - 16)
+            if pos.y() + height > area.bottom():       # không đủ chỗ dưới → bung lên
+                pos.setY(self.combo.mapToGlobal(self.combo.rect().topLeft()).y() - height)
+            pos.setX(max(area.left(), min(pos.x(), area.right() - width)))
+        self._popup.setFixedSize(width, height)
+        self._popup.move(pos)
+
+    def _on_toggled(self, row):
+        if row == 0:
+            self._checked = set()
+        else:
+            v = self._options[row - 1][1]
+            self._checked ^= {v}
+        self._paint_checks()
+        self._sync()
+
+    def _on_closed(self):
+        self._closed_at = time.monotonic()
+        if self._at_open is None:
+            return
+        changed = self._at_open != self._checked
+        self._at_open = None
+        if changed:
+            self.changed.emit()
+
+    # ------------------------------------------------------------ hiển thị
+    def _summary(self, labels):
+        if len(labels) <= 1:
+            return labels[0] if labels else ""
+        joined = ", ".join(labels)
+        # Chừa chỗ cho đệm trái + mũi tên bung của QSS.
+        room = self.combo.width() - 48
+        if self.combo.fontMetrics().horizontalAdvance(joined) <= room:
+            return joined
+        return f"{len(labels)} selected"
+
+    def _sync(self):
+        labels = self.labels()
+        floated = bool(labels)
+        self.combo.blockSignals(True)
+        self.combo.clear()
+        if floated:
+            self.combo.addItem(self._summary(labels))
+            self.combo.setCurrentIndex(0)
+        else:
+            self.combo.setCurrentIndex(-1)
+        self.combo.blockSignals(False)
+        self.combo.setToolTip("\n".join(labels) if floated else "")
+        self.float_lbl.setVisible(floated)
+        self.combo.setProperty("floated", "true" if floated else "false")
+        self.combo.style().unpolish(self.combo)
+        self.combo.style().polish(self.combo)
+
+    def resizeEvent(self, e):
+        self.float_lbl.adjustSize()
+        self.float_lbl.move(13, 7)
+        super().resizeEvent(e)
+        self._sync()          # bề ngang đổi → có thể phải đổi "a, b" ↔ "N selected"
 
 
 class _FetchCombo(ComboBox):

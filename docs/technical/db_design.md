@@ -239,7 +239,7 @@ Một ứng viên gửi CV năm 2023, gửi lại năm 2026 → hai dòng. Mỗi
 | `file_path` | VARCHAR | Đường dẫn file trên máy. |
 | `file_hash` | VARCHAR | Băm nội dung file → không quét lại cùng một file hai lần. |
 | `received_at` | DATE | **Ngày nhận CV** — mốc thời gian của mọi số liệu trong bản này. |
-| `batch` | INT | Số đợt quét, lấy từ tên thư mục `batch1`, `batch2`… |
+| `batch` | INT | Số đợt quét: số sau chữ "batch" trong tên thư mục (`2027 Batch 2` → 2), không có chữ đó thì cụm số đầu tiên. HR đánh số lại từ 1 mỗi năm — năm của batch tính lúc truy vấn, xem [Year & Batch](#year--batch-của-một-đơn-tính-khi-truy-vấn). |
 | `source` | VARCHAR | Bản CV này lấy ở đâu — xem [Nguồn ứng viên](#nguồn-ứng-viên). |
 | `cv_text` | TEXT | Toàn văn CV đã trích xuất → chấm lại khỏi mở lại PDF. |
 | `scanned_at` | DATETIME | Lúc AI đọc bản này. Rỗng = chưa quét. |
@@ -338,9 +338,20 @@ Trạng thái tuyển dụng nằm ở đây, **không** nằm ở `candidates`.
 
 Không đặt chỉ mục duy nhất `(candidate_id, position_id)` — cho phép ứng tuyển lại cùng vị trí ở đợt sau.
 
-**Đơn đã đóng** (`cv_repository.is_application_closed`) khi có MỘT trong ba: `closed_at` có giá trị · `status` không còn bước kế tiếp · `final_status` là `Fail` / `Withdraw` / `Not proceed`. Không chỉ dựa vào `closed_at` vì *Update feedback* đổi `status`/`final_status` mà không ghi cột đó. `ensure_application` dùng lại đơn còn mở mới nhất của cùng (ứng viên, vị trí), không có thì tạo đơn mới.
+**Đơn đã đóng** (`cv_repository.is_application_closed`) khi có MỘT trong ba: `closed_at` có giá trị · `status` không còn bước kế tiếp · `final_status` là `Fail` / `Withdraw` / `Not proceed`. Không chỉ dựa vào `closed_at` vì *Update feedback* đổi `status`/`final_status` mà không ghi cột đó. `ensure_application` dùng lại đơn còn mở mới nhất của cùng (ứng viên, vị trí), không có thì tạo đơn mới; với `renew_other_year=True` (*AI CV Scan* lưu file CV mới) đơn còn mở mà Year khác năm hiện tại cũng không được dùng lại.
 
-**Đơn hiện trên bảng ứng viên** (`cv_repository.search_candidates`): đơn mới nhất khớp mọi bộ lọc cấp đơn (vị trí, bộ phận, trạng thái), chọn ngay trong subquery JOIN chứ không lọc sau — nên người có đơn A cũ và đơn B mới, lọc A vẫn ra đơn A.
+**Đơn hiện trên bảng ứng viên** (`cv_repository.search_candidates`): đơn mới nhất khớp mọi bộ lọc cấp đơn (vị trí, bộ phận, trạng thái, Year, cặp Year–Batch), chọn ngay trong subquery JOIN chứ không lọc sau — nên người có đơn A cũ và đơn B mới, lọc A vẫn ra đơn A. Người chưa có đơn bị loại khi lọc vị trí/bộ phận/trạng thái; khi chỉ lọc Year/Batch thì xét theo Year/Batch của chính họ.
+
+#### Year & Batch của một đơn (tính khi truy vấn)
+
+Không có cột lưu; quy tắc nằm duy nhất ở `cv_repository._sql_period_year` / `_sql_period_batch`, dùng chung cho cột bảng, bộ lọc, `list_years`, `list_year_batches`, `application_year`. CV dùng để tính = `COALESCE(applications.cv_id, candidates.latest_cv_id)`.
+
+| Giá trị | Cách tính |
+|---|---|
+| Year | Năm `applications.applied_at` → (trống / không phải `yyyy-mm-dd…`) năm `candidate_cvs.received_at` của CV trên → năm `candidates.first_seen_at`. Người chưa có đơn: chuỗi lùi bắt đầu từ CV mới nhất. Không xác định được → NULL. |
+| Batch | `candidate_cvs.batch` của CV trên; NULL khi Year của đơn **lớn hơn** năm `received_at` (đơn mới dùng lại CV năm trước). |
+
+`applied_at` và `received_at` đều được ghi bằng ngày quét nên hồ sơ cũ tự có Year, không cần chuyển đổi dữ liệu.
 
 **Chỉ mục**
 

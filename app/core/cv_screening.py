@@ -212,8 +212,9 @@ def save_scan_result(data, position_id, model, extra, jd_hash, candidate_id=None
 
     `candidate_id` có giá trị = thêm BẢN CV MỚI cho người đã có trong pool (hồ
     sơ được cập nhật theo bản mới nhất, bản cũ vẫn giữ nguyên); None = tạo ứng
-    viên mới. Đơn ứng tuyển: dùng lại đơn còn mở cùng vị trí, không có thì tạo
-    (`repo.ensure_application`).
+    viên mới. Đơn ứng tuyển: dùng lại đơn còn mở cùng vị trí nếu đơn đó cùng
+    Year với năm hiện tại, ngược lại tạo đơn mới (`repo.ensure_application`
+    với `renew_other_year`).
 
     Một lượt quét chạm 6 bảng: candidates · candidate_cvs · candidate_experiences
     · candidate_skills · applications · candidate_evaluations.
@@ -250,7 +251,7 @@ def save_scan_result(data, position_id, model, extra, jd_hash, candidate_id=None
     application_id = repo.ensure_application(candidate_id, position_id, {
         "cv_id": cv_id, "origin": ORIGIN_APPLIED, "source": SOURCE_AUTO,
         "status": cv_schema.CANDIDATE_STATUS_DEFAULT,
-    })
+    }, renew_other_year=True)
     _insert_evaluation(candidate_id, position_id, application_id, cv_id,
                        data.get("evaluation") or {}, model, jd_hash, extra,
                        EVAL_SOURCE_SCAN)

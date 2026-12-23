@@ -245,6 +245,18 @@ QListView#ComboPopup::item {
     padding: 6px 8px;
     border-radius: 6px;
 }
+/* Ô tick của ô lọc chọn nhiều (MultiFilterSelect) — cùng kiểu với QMenu. */
+QListView#ComboPopup::indicator {
+    width: 16px; height: 16px;
+    border-radius: 5px;
+    border: 1px solid {{--border-strong}};
+    background: {{--input-bg}};
+}
+QListView#ComboPopup::indicator:checked {
+    background: {{--accent}};
+    border: 1px solid {{--accent}};
+    image: url("{{CHECK_ICON}}");
+}
 
 /* Ô lọc 'nhãn nổi' (FilterSelect): khi ĐÃ chọn, chừa chỗ trên cho nhãn +
    viền đổi sang màu nhấn; nhãn nổi nhỏ, màu nhấn. */
