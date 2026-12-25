@@ -86,3 +86,4 @@ pyinstaller --onefile --noconsole --icon=icon_app.ico --name personal_app ^
 - `--collect-submodules app_qt.tools`: tool được nạp động, thiếu cờ này thì bản `.exe` không có tool nào.
 - `--add-data`: icon, QSS và bộ icon SVG được đọc từ đĩa lúc chạy.
 - Kết quả: `dist\personal_app.exe`.
+test push
