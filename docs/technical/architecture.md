@@ -13,7 +13,8 @@ app_qt/                 GIAO DIỆN
 ├── base_tool.py        lớp cha của mọi tool
 ├── registry.py         tự phát hiện tool trong app_qt/tools/
 ├── tools/              MỖI FILE = 1 TOOL
-├── components/         table · form_dialog · crud_panel · modal · progress_dialog · task · column_picker · cv_rename
+├── components/         table · form_dialog · crud_panel · modal · progress_dialog · task · column_picker · cv_rename ·
+│                       employee_list · coming_soon · resignation_export
 ├── widgets.py          widget dựng sẵn (API .get()/.set()), DateEdit, icon SVG
 ├── dialogs.py          hộp thoại info/error/confirm/choose
 ├── settings_page.py    màn hình Settings

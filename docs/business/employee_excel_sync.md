@@ -2,7 +2,7 @@
 
 Đối chiếu bảng nhân viên trong app với file *Personnel Data* của HR, duyệt từng thay đổi rồi mới ghi.
 
-**Vào từ:** *Employees* → nút *Sync with Excel* · **Cần:** đường dẫn file ở ⚙️ *Settings → Employee data*
+**Vào từ:** *Employee → Employees* → nút *Sync with Excel* · **Cần:** đường dẫn file ở ⚙️ *Settings → Employee data*
 
 ## 1. Nghiệp vụ & mục đích
 

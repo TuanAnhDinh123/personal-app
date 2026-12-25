@@ -81,13 +81,15 @@ CATEGORY_COLORS = {
     "Files & Documents": PALETTE["--cat-files"],
     "Office":            PALETTE["--cat-office"],
     "Recruitment":       PALETTE["--cat-hr"],
+    "Employee":          PALETTE["--cat-data"],
     "Human Resources":   PALETTE["--cat-data"],
     "Demo":              PALETTE["--accent"],
 }
 
 # Thứ tự hiển thị nhóm ở sidebar / trang chủ (nhóm không có trong đây xếp sau,
 # theo tên). "Master Data" luôn được main_window tách xuống cuối riêng.
-CATEGORY_ORDER = ["Recruitment", "Human Resources", "Files & Documents", "Office"]
+CATEGORY_ORDER = ["Recruitment", "Employee", "Human Resources",
+                  "Files & Documents", "Office"]
 
 
 def category_color(category):

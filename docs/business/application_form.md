@@ -2,7 +2,7 @@
 
 Dùng AI đọc *DLVN Application Form* của nhân viên mới rồi đổ vào form để HR duyệt trước khi lưu.
 
-**Vào từ:** *Employees* → nút *Import application form* · **Cần:** API key Gemini
+**Vào từ:** *Employee → Employees* → nút *Import application form* · **Cần:** API key Gemini
 
 ## 1. Nghiệp vụ & mục đích
 

@@ -2,7 +2,7 @@
 
 Ghi danh nhân viên vào khóa học, xuất danh sách điểm danh, dùng AI đọc chữ ký để đánh dấu hoàn thành.
 
-**Vào từ:** *Human Resources → Course Manager* · ghi danh từ *Employees* · khóa học tạo ở *Master Data → Courses*
+**Vào từ:** *Human Resources → Course Manager* · ghi danh từ *Employee → Employees* · khóa học tạo ở *Master Data → Courses*
 
 ## 1. Nghiệp vụ & mục đích
 

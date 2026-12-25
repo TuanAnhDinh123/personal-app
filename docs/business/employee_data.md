@@ -2,7 +2,7 @@
 
 Danh sách nhân viên, bám sát file *Personnel Data* (file HC) của HR: tra cứu, nhập hàng loạt, chép dòng sang file Excel.
 
-**Vào từ:** *Human Resources → Employees*
+**Vào từ:** *Employee → Employees*
 
 ## 1. Nghiệp vụ & mục đích
 

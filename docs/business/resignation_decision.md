@@ -2,7 +2,7 @@
 
 Xuất quyết định thôi việc song ngữ (`.docx`) từ file Word mẫu của HR, dữ liệu lấy từ bảng nhân viên.
 
-**Vào từ:** *Employees* → chuột phải → *Export resignation decision*
+**Vào từ:** *Employee → Resignation* hoặc *Employee → Employees* → chuột phải → *Export resignation decision*
 
 ## 1. Nghiệp vụ & mục đích
 
@@ -23,7 +23,7 @@ Mỗi người nghỉ việc cần một quyết định thôi việc có số q
 
 ## 4. Các bước
 
-1. Tick người cần xuất (tick *Only resigned employees* để thấy người đã nghỉ) → chuột phải → *Export resignation decision*.
+1. Tick người cần xuất ở *Resignation* (chỉ gồm người đã nghỉ, mới nghỉ nhất lên đầu), hoặc ở *Employees* sau khi tick *Only resigned employees* → chuột phải → *Export resignation decision*.
 2. Đọc hộp xác nhận: số người, thư mục, dải số quyết định, ai thiếu dữ liệu, ai bị bỏ qua → *OK*.
 3. Nếu có file trùng tên: chọn một lần cho cả lượt *Skip those* hoặc *Overwrite*.
 
@@ -37,6 +37,7 @@ Mỗi người nghỉ việc cần một quyết định thôi việc có số q
 | Anh/Chị · Mr/Ms | Theo giới tính (nhận cả `Male`/`Female` và `M`/`F`) |
 | Bộ phận | Tên tiếng Việt / tên tiếng Anh của bộ phận |
 
+- Hai đường vào dùng chung một dãy số quyết định và cho kết quả như nhau.
 - Số quyết định **chỉ tăng khi file đã ghi xong**; người bị bỏ qua không làm thủng số. Bấm *Cancel* thì số không đổi.
 - Lời văn, con dấu, bố cục do file mẫu quyết định; muốn đổi thì sửa file Word, không sửa code. File mẫu không bị chỉnh sửa.
 - Định dạng ngày theo khóa định dạng đặt trong chính file mẫu.
@@ -51,5 +52,5 @@ Mỗi người nghỉ việc cần một quyết định thôi việc có số q
 
 ## 7. Liên quan
 
-- Code: [resignation_decision.py](../../app/core/resignation_decision.py) · [docx_merge.py](../../app/core/docx_merge.py) · [employee_db.py](../../app_qt/tools/employee_db.py)
+- Code: [resignation_decision.py](../../app/core/resignation_decision.py) · [docx_merge.py](../../app/core/docx_merge.py) · [resignation_export.py](../../app_qt/components/resignation_export.py) (giao diện xuất) · [employee_resignation.py](../../app_qt/tools/employee_resignation.py) · [employee_db.py](../../app_qt/tools/employee_db.py)
 - Cách điền trường Word: [implementation_notes.md](../technical/implementation_notes.md#điền-trường-merge-của-file-word)

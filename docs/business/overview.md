@@ -10,11 +10,13 @@
 | | [Candidate Manager](candidate_management.md) | Tìm, lọc, cập nhật trạng thái, nhập nhận xét phỏng vấn, chấm người trong pool cho vị trí khác |
 | | [Send email](candidate_email.md) | Thư mời phỏng vấn / thư cảm ơn qua Outlook |
 | | [Export to Excel](candidate_export.md) | Xuất file báo cáo *Candidates* |
-| **Human Resources** | [Employees](employee_data.md) | Danh sách nhân viên theo file *Personnel Data*, *Bulk Import*, *Copy row* |
+| **Employee** | [Employees](employee_data.md) | Danh sách nhân viên theo file *Personnel Data*, *Bulk Import*, *Copy row* |
 | | [Sync with Excel](employee_excel_sync.md) | Đối chiếu với file HC, duyệt từng thay đổi |
 | | [Import application form](application_form.md) | AI đọc đơn dự tuyển của nhân viên mới |
-| | [Export resignation decision](resignation_decision.md) | Xuất quyết định thôi việc `.docx` |
-| | [Training courses](training_course.md) | Ghi danh, roster, AI đọc chữ ký điểm danh |
+| | [Contracts](contract_management.md) | Hợp đồng đã quá hạn hoặc sắp hết hạn |
+| | [Resignation](resignation_decision.md) | Danh sách người đã nghỉ, xuất quyết định thôi việc `.docx` |
+| | Probation · Performance | Trang chờ, chưa có chức năng |
+| **Human Resources** | [Training courses](training_course.md) | Ghi danh, roster, AI đọc chữ ký điểm danh |
 | **Office** | [Gate-Open Mail](gate_open_mail.md) | Mail nhờ Security mở cổng cho ứng viên hôm nay |
 | | [Interview Follow-up](interview_follow_up.md) | Nhắc gửi kết quả phỏng vấn |
 | | [Birthday emails](birthday_email.md) | Gửi thiệp sinh nhật đúng ngày |
