@@ -1,14 +1,14 @@
 """SSOT — BỐ CỤC FILE EXCEL "Personnel Data" của HR.
 
 MỌI hiểu biết của app về file Excel nằm trong danh sách `COLUMNS` bên dưới,
-xếp **ĐÚNG THỨ TỰ CỘT của file** (A → CD). Cấu trúc file đổi thì sửa **đúng
+xếp **ĐÚNG THỨ TỰ CỘT của file** (A → CC). Cấu trúc file đổi thì sửa **đúng
 một chỗ này** — bốn thứ sau tự đi theo:
 
 | Hàm | Dùng ở đâu |
 |---|---|
 | `header_map()`      | nhận diện tiêu đề khi Bulk Import / Sync (khớp theo TÊN) |
 | `ignored_headers()` | tiêu đề cố tình bỏ qua (không báo "cột lạ") |
-| `copy_layout()`     | 82 ô của *Copy row*, dán theo **VỊ TRÍ** cột A → CD |
+| `copy_layout()`     | 81 ô của *Copy row*, dán theo **VỊ TRÍ** cột A → CC |
 | `table_columns()`   | thứ tự + nhãn cột trên bảng nhân viên |
 
 Thêm một cột vào file = thêm **một dòng** vào đúng vị trí của nó trong
@@ -81,7 +81,9 @@ class Col(NamedTuple):
     row_key    – khóa đọc TEXT ra từ kết quả truy vấn; mặc định = `field`.
                  Khác `field` ở 4 cột danh mục (DB lưu id, truy vấn trả text).
     copy       – ô *Copy row*: `VALUE` (dán giá trị cột này) · `None` (ô trống
-                 giữ chỗ) · "=công thức" · hàm `f(row) -> str`.
+                 giữ chỗ) · "=công thức" · hàm `f(row) -> str`. Trong công
+                 thức, `{Tiêu đề cột}` = ô của cột đó trên CÙNG DÒNG (xem
+                 `_formula`).
     on_table   – có hiện thành một cột trên bảng nhân viên không.
     table_key  – khóa cột trên bảng nếu KHÁC `row_key` (bảng hiện tên bộ phận
                  đầy đủ trong khi file lưu mã viết tắt).
@@ -133,7 +135,7 @@ class AppCol(NamedTuple):
     after: str = ""
 
 
-# ════════════════════════ BỐ CỤC FILE (A → CD) ══════════════════════════════
+# ════════════════════════ BỐ CỤC FILE (A → CC) ══════════════════════════════
 # Xếp ĐÚNG THỨ TỰ CỘT TRONG FILE. Chữ cái cột ghi ở comment chỉ để dò cho
 # nhanh — thứ tự trong list mới là thứ quyết định.
 COLUMNS = [
@@ -209,72 +211,73 @@ COLUMNS = [
         align="center"),
     Col("Issued Place", "id_issued_place", label="ID issued place"),            # AS
     Col("Native country", "native_place", label="Native place"),                # AT
-    Col("City (address)-theo đc thường trú", "city",                            # AU
-        aliases=("City (address)",), label="City"),
-    Col("Country (address)", "country", label="Country"),                       # AV
-    Col("Bank account no.", "bank_account_no", label="Bank account no."),       # AW
-    Col("Bank address", "bank_address", label="Bank address"),                  # AX
-    Col("Personal Tax Code", "tax_code", label="Personal tax code"),            # AY
-    Col("Dependance", "dependants", label="Dependants", align="center"),        # AZ
-    Col("Insurance Book No.", "insurance_book_no",                              # BA
+    Col("Bank account no.", "bank_account_no", label="Bank account no."),       # AU
+    Col("Bank address", "bank_address", label="Bank address"),                  # AV
+    Col("Personal Tax Code", "tax_code", label="Personal tax code"),            # AW
+    Col("Dependance", "dependants", label="Dependants", align="center"),        # AX
+    Col("Insurance Book No.", "insurance_book_no",                              # AY
         label="Insurance book no."),
-    Col("Passport No.", "passport_no", aliases=("Passport no",),                # BB
+    Col("Passport No.", "passport_no", aliases=("Passport no",),                # AZ
         label="Passport no."),
     # Bản file khác đặt tên cột này trùng "Issued date" — khai alias để lần
     # xuất hiện THỨ HAI của tên đó rơi vào đúng field hộ chiếu.
-    Col("Issued date2", "passport_issued_date", aliases=("Issued date",),       # BC
+    Col("Issued date2", "passport_issued_date", aliases=("Issued date",),       # BA
         label="Passport issued", align="center"),
-    Col("Emergency Contact Name", "emergency_contact_name",                     # BD
+    Col("Emergency Contact Name", "emergency_contact_name",                     # BB
         copy=emergency_contact_cell, label="Emergency contact"),
-    Col("Relationship", "emergency_contact_relationship",                       # BE
+    Col("Relationship", "emergency_contact_relationship",                       # BC
         label="Relationship"),
-    Col("Địa chỉ thường trú", "permanent_address", label="Permanent address"),  # BF
-    Col("Địa chỉ tạm trú", "temporary_address", label="Temporary address"),     # BG
-    Col("Personal Email address", "email", aliases=("Email",),                  # BH
+    Col("City (address)-theo đc thường trú", "city",                            # BD
+        aliases=("City (address)",), label="City"),
+    Col("Địa chỉ thường trú", "permanent_address", label="Permanent address"),  # BE
+    Col("Địa chỉ tạm trú", "temporary_address", label="Temporary address"),     # BF
+    Col("Personal Email address", "email", aliases=("Email",),                  # BG
         label="Personal email"),
-    Col("Company email", "company_email", label="Company email"),               # BI
-    Col("Marital Status", "marital_status", label="Marital status"),            # BJ
-    Col("Spouse Name", "spouse_name", label="Spouse name"),                     # BK
-    Col("Spouse date", "spouse_dob", label="Spouse date", align="center"),      # BL
-    Col("Nation (dân tộc)", copy=None, on_table=False),                         # BM
-    Col("Religion", "religion", label="Religion"),                              # BN
-    Col("Driving forklift", "driving_forklift", label="Driving forklift",       # BO
+    Col("Company email", "company_email", label="Company email"),               # BH
+    Col("Marital Status", "marital_status", label="Marital status"),            # BI
+    Col("Spouse Name", "spouse_name", label="Spouse name"),                     # BJ
+    Col("Spouse date", "spouse_dob", label="Spouse date", align="center"),      # BK
+    Col("Nation (dân tộc)", copy=None, on_table=False),                         # BL
+    Col("Religion", "religion", label="Religion"),                              # BM
+    Col("Driving forklift", "driving_forklift", label="Driving forklift",       # BN
         align="center"),
-    Col("#ER/ JRF", "er_jrf", aliases=("#ER/JRF",), label="#ER/JRF"),           # BP
+    Col("#ER/ JRF", "er_jrf", aliases=("#ER/JRF",), label="#ER/JRF"),           # BO
     # ── 4 cột "Figures" ── file để CÔNG THỨC, app tính lại mỗi lần truy vấn
     # (cv_repository.EMPLOYEE_COMPUTED_SQL) nên không import; Copy row dán
     # công thức vì giá trị phụ thuộc NGÀY HÔM NAY.
-    Col("Year of service", copy="=(TODAY()-[@[Date of Employment]])/365",       # BQ
+    Col("Year of service", copy="=(TODAY()-{Date of Employment})/365",          # BP
         table_key="years_of_service", label="Year of service", align="center"),
-    Col("Age", copy="=YEAR(NOW())-YEAR([@[Date of Birth]])",                    # BR
+    Col("Age", copy="=YEAR(NOW())-YEAR({Date of Birth})",                       # BQ
         table_key="age", label="Age", align="center"),
-    Col("Age range",                                                            # BS
-        copy=('=IF([@Age]>50,"Over 50",IF([@Age]>=41,"41-50",'
-              'IF([@Age]>=31,"31 - 40",IF([@Age]>=21,"21 - 30","Under 21"))))'),
+    Col("Age range",                                                            # BR
+        copy=('=IF({Age}>50,"Over 50",IF({Age}>=41,"41-50",'
+              'IF({Age}>=31,"31 - 40",IF({Age}>=21,"21 - 30","Under 21"))))'),
         table_key="age_range", label="Age range", align="center"),
-    Col("Length of service",                                                    # BT
-        copy=('=IF([@[Year of service]]>5,"5 and more",IF([@[Year of service]]>3,'
-              '"3 - 5 years",IF([@[Year of service]]>=2,"2 - 3 years",'
-              'IF([@[Year of service]]>=1,"1- 2 years","less than 1"))))'),
+    Col("Length of service",                                                    # BS
+        copy=('=IF({Year of service}>5,"5 and more",IF({Year of service}>3,'
+              '"3 - 5 years",IF({Year of service}>=2,"2 - 3 years",'
+              'IF({Year of service}>=1,"1- 2 years","less than 1"))))'),
         table_key="length_of_service", label="Length of service"),
-    Col("Type of labor", "labor_type", label="Type of labor"),                  # BU
-    Col("Eligible -Smart Working Policy Eligible", "smart_working_eligible",    # BV
+    Col("Type of labor", "labor_type", label="Type of labor"),                  # BT
+    Col("Eligible -Smart Working Policy Eligible", "smart_working_eligible",    # BU
         label="Smart working", align="center"),
-    Col("Changing notes", "changing_notes", label="Changing notes"),            # BW
-    Col("Changing date", "changing_date", label="Changing date",                # BX
+    Col("Changing notes", "changing_notes", label="Changing notes"),            # BV
+    Col("Changing date", "changing_date", label="Changing date",                # BW
         align="center"),
-    Col("Updated changing date", "updated_changing_date",                       # BY
+    Col("Updated changing date", "updated_changing_date",                       # BX
         label="Updated changing", align="center"),
-    Col("Note", "note", label="Note"),                                          # BZ
-    Col("Cột tính thâm niên", "seniority_date", label="Seniority date",         # CA
+    Col("Note", "note", label="Note"),                                          # BY
+    Col("Cột tính thâm niên", "seniority_date", label="Seniority date",         # BZ
         align="center"),
-    Col("Time in Position", "time_in_position", label="Time in position"),      # CB
-    Col("Current Position", "current_position", label="Current position"),      # CC
-    Col("Birthday", copy="=MONTH([@[Date of Birth]])", on_table=False),         # CD
+    Col("Time in Position", "time_in_position", label="Time in position"),      # CA
+    Col("Current Position", "current_position", label="Current position"),      # CB
+    Col("Birthday", copy="=MONTH({Date of Birth})", on_table=False),            # CC
 
     # ── Ngoài bố cục: tiêu đề của các BẢN FILE KHÁC ──────────────────────────
     # Nhận diện được khi gặp, nhưng không chiếm ô Copy row và không lên bảng.
     Col("Nationality", "nationality", in_layout=False),
+    # File hiện tại đã bỏ cột này; field và dữ liệu cũ vẫn giữ trong DB.
+    Col("Country (address)", "country", in_layout=False),
     Col("Marriage status (Yes)", "marriage_status", aliases=("Marriage status",),
         in_layout=False),
     Col("Number of children", "children_count", in_layout=False),
@@ -341,14 +344,34 @@ def ignored_headers() -> set:
             for title in col.titles}
 
 
+def _formula(text: str, letters: dict) -> str:
+    """Thay mỗi `{Tiêu đề cột}` bằng ô của cột đó trên dòng đang đứng.
+
+    Dán ở dòng nào cũng phải đúng mà app không biết trước số dòng, và sheet của
+    HR là vùng ô thường (không phải Excel Table, không dùng được `[@Cột]`) →
+    lấy ô theo `ROW()`. Gọi sai tên cột thì KeyError ngay, không dán công thức
+    hỏng.
+    """
+    def ref(match):
+        letter = letters[match.group(1)]
+        return f"INDEX(${letter}:${letter},ROW())"
+    return re.sub(r"\{([^}]+)\}", ref, text)
+
+
 def copy_layout() -> list:
     """Các ô của *Copy row*, theo đúng thứ tự cột của file.
 
     Mỗi phần tử: khóa cột (dán giá trị) · `None` (ô trống giữ chỗ) · chuỗi mở
     đầu "=" (công thức) · hàm `f(row) -> str`.
     """
-    return [(col.text_key if col.copy is VALUE else col.copy)
-            for col in COLUMNS if col.in_layout]
+    letters = {title: column_letter(i) for i, title in enumerate(layout_titles())}
+
+    def cell(col):
+        if col.copy is VALUE:
+            return col.text_key
+        return _formula(col.copy, letters) if isinstance(col.copy, str) else col.copy
+
+    return [cell(col) for col in COLUMNS if col.in_layout]
 
 
 def table_columns() -> list:
@@ -433,6 +456,21 @@ def column_letter(index: int) -> str:
     return letters
 
 
+def header_block(header_row) -> range:
+    """Chỉ số các cột thuộc BẢNG CHÍNH: khối tiêu đề liền nhau đầu tiên, dừng ở
+    ô tiêu đề trống đầu tiên.
+
+    Bên phải bảng, HR còn để cột phụ rời TRÙNG TÊN cột chính (vd "ID no." giữ số
+    CCCD cũ) — đọc cả chúng thì giá trị cũ ghi đè giá trị đang dùng.
+    """
+    named = [t is not None and bool(str(t).strip()) for t in header_row]
+    if True not in named:
+        return range(0)
+    start = named.index(True)
+    end = named.index(False, start) if False in named[start:] else len(named)
+    return range(start, end)
+
+
 def layout_mismatches(header_row) -> list:
     """So dòng tiêu đề THẬT của file với bố cục khai ở `COLUMNS` → list mô tả
     chỗ lệch (rỗng = khớp).
@@ -440,10 +478,10 @@ def layout_mismatches(header_row) -> list:
     Import và Sync khớp theo TÊN nên không việc gì, nhưng *Copy row* dán theo
     VỊ TRÍ: file thêm/bớt một cột là mọi ô phía sau dán lệch một ô mà không có
     dấu hiệu gì. Đối chiếu ở đây để biến cái hỏng âm thầm đó thành một dòng
-    cảnh báo.
+    cảnh báo. Chỉ so bảng chính (xem `header_block`).
     """
     wanted = [norm(t) for t in layout_titles()]
-    found = [norm(t) for t in header_row if t is not None and str(t).strip()]
+    found = [norm(header_row[i]) for i in header_block(header_row)]
     issues = []
     for i, (a, b) in enumerate(zip(wanted, found)):
         if a != b:

@@ -10,7 +10,7 @@ HR cập nhật file HC hằng ngày, còn app nhận thêm dữ liệu từ đ�
 
 ## 2. Input
 
-- File *Personnel Data* (sheet và dòng tiêu đề tự dò).
+- File *Personnel Data*: sheet, dòng tiêu đề và phạm vi cột tự dò như *Bulk Import* ([quy tắc](employee_data.md#5-quy-tắc-nghiệp-vụ)).
 - Bảng `employees` của app, gồm **cả người đã nghỉ**.
 - Khóa khớp hai bên: **mã nhân viên**.
 
@@ -42,7 +42,7 @@ HR cập nhật file HC hằng ngày, còn app nhận thêm dữ liệu từ đ�
 |---|---|
 | Ô cột danh mục (bộ phận, cost center, loại NV, cấp bậc) không tra được | Bỏ riêng ô đó và báo lại; các ô khác vẫn ghi |
 | Hơn 150 người "vắng mặt trong file" | Hỏi lại trước khi mở modal 2 — thường là chọn nhầm file |
-| Mã trùng, dòng thiếu mã, cột lạ | Liệt kê ở modal 1 (hoặc hộp tổng kết nếu không có modal 1) |
+| Mã trùng, dòng thiếu mã, cột lạ hoặc nằm ngoài bảng chính | Liệt kê ở modal 1 (hoặc hộp tổng kết nếu không có modal 1) |
 | Chưa đặt đường dẫn file, hoặc file không còn ở đó | Báo lỗi, hướng dẫn vào Settings |
 
 ## 7. Liên quan

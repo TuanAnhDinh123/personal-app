@@ -114,20 +114,26 @@ def _pick_sheet(wb):
     File HC thật có cả chục sheet (Code, Termination, Draft, print…) và sheet
     đang mở lúc lưu file mới là sheet "active" — file mẫu nhận được active là
     sheet `Code`, import thẳng vào đó thì nuốt nhầm bảng danh mục. Nên:
-      1) ưu tiên sheet có tên chứa "personnel data" (tên có thể thừa dấu cách),
+      1) ưu tiên sheet có tên chứa "personnel data" (tên có thể thừa dấu cách).
+         File còn giữ bản backup ẨN cùng kiểu tên, đứng trước bản đang dùng →
+         nhiều sheet khớp thì chọn sheet đang hiện, rồi tên không có "backup",
+         rồi mới theo thứ tự trong file,
       2) không có thì chấm điểm từng sheet theo số cột khớp tên cột đã biết,
+         sheet đang hiện được xét trước sheet ẩn,
       3) vẫn không sheet nào đạt → quay về sheet active như trước.
     """
-    for ws in wb.worksheets:
-        if "personnel data" in _norm(ws.title):
-            return ws, _find_header_row(ws)
-    best = None
-    for ws in wb.worksheets:
-        row, score = _scan_header(ws)
-        if score >= _HEADER_MIN_MATCHES and (best is None or score > best[2]):
-            best = (ws, row, score)
-    if best:
-        return best[0], best[1]
+    def hidden(ws):
+        return ws.sheet_state != "visible"
+
+    named = [ws for ws in wb.worksheets if "personnel data" in _norm(ws.title)]
+    if named:
+        ws = min(named, key=lambda w: (hidden(w), "backup" in _norm(w.title)))
+        return ws, _find_header_row(ws)
+    scored = [(ws, *_scan_header(ws)) for ws in wb.worksheets]
+    scored = [c for c in scored if c[2] >= _HEADER_MIN_MATCHES]
+    if scored:
+        ws, row, _score = min(scored, key=lambda c: (hidden(c[0]), -c[2]))
+        return ws, row
     return wb.active, _find_header_row(wb.active)
 
 
@@ -155,7 +161,6 @@ EMP_COL_WIDTHS = {
     "permanent_address": 200,
     "temporary_address": 200,
     "city":              110,
-    "country":           90,
     "work_status":       90,
     "cost_center_code":  95,
     "employee_type_code": 95,
@@ -226,9 +231,9 @@ _EMP_COLUMN_SECTIONS = [
     ("Termination",                          "termination_date"),
     ("Education",                            "qualification"),
     ("Origin & ID card",                     "place_of_birth"),
-    ("Address",                              "city"),
     ("Bank · tax · insurance · passport",    "bank_account_no"),
-    ("Contact",                              "emergency_contact_name"),
+    ("Emergency contact",                    "emergency_contact_name"),
+    ("Address & email",                      "city"),
     ("Family · religion",                    "marital_status"),
     ("Job attributes",                       "driving_forklift"),
     ("Figures (computed by the app)",        "years_of_service"),
@@ -251,6 +256,15 @@ def _build_column_groups():
 
 
 _EMP_COLUMN_GROUPS = _build_column_groups()
+
+# Khóa cột trên bảng → khóa field trên form, cho 4 cột danh mục: bảng hiện TEXT,
+# form chọn id.
+_FORM_KEYS = {
+    "department_name": "department_id",
+    "cost_center_code": "cost_center_id",
+    "employee_type_code": "employee_type_id",
+    "level_name": "level_id",
+}
 
 # Section cấu hình để nhớ tập cột người dùng đã chọn (%APPDATA%/…/config.json).
 _CFG_SECTION = "employee_db"
@@ -353,7 +367,8 @@ class _HeaderInfo(NamedTuple):
     fields  – field mà file CÓ cột, kể cả cột trống trơn. Lượt đồng bộ cần đúng
               thông tin này để phân biệt "file không quản cột này" với "ô này
               đã bị xóa trong file".
-    unknown – tiêu đề không nhận diện được (báo lại cho người dùng).
+    unknown – tiêu đề bị bỏ qua: không nhận diện được, hoặc nằm ngoài bảng
+              chính (báo lại cho người dùng).
     issues  – chỗ bố cục file lệch so với `employee_excel.COLUMNS`.
     """
 
@@ -1146,6 +1161,9 @@ class EmployeeDbTool(BaseTool):
         là tuple, lần xuất hiện thứ n lấy phần tử thứ n (phần tử cuối dùng lại
         nếu file có nhiều lần hơn).
 
+        Chỉ đọc BẢNG CHÍNH (`employee_excel.header_block`): cột phụ rời bên phải
+        bị bỏ qua và báo tên trong `unknown`.
+
         SHEET và DÒNG HEADER đều phải dò (xem `_pick_sheet`): file HC thật có
         cả chục sheet và sheet "active" lúc lưu file thường không phải sheet dữ
         liệu; phía trên dòng tên cột còn vài dòng tiêu đề/logo (có thể bị ẨN).
@@ -1161,8 +1179,14 @@ class EmployeeDbTool(BaseTool):
         col_key = {}       # chỉ số cột → field DB
         unknown = []       # tiêu đề không map được (để báo lại)
         seen = {}          # tiêu đề đã gặp → số lần (xử lý cột trùng tên)
+        block = employee_excel.header_block(header)
         for idx, title in enumerate(header):
             if title is None or not str(title).strip():
+                continue
+            if idx not in block:
+                # Kèm chữ cái cột: tên thường trùng với một cột của bảng chính.
+                unknown.append(f"{' '.join(str(title).split())} "
+                               f"(column {employee_excel.column_letter(idx)})")
                 continue
             norm_title = _norm(title)
             key = _EXCEL_HEADER_MAP.get(norm_title)
@@ -1540,18 +1564,29 @@ class EmployeeDbTool(BaseTool):
 
     # ------------------------------------------------------------- form specs
     def _employee_form_specs(self):
-        """Toàn bộ field của bảng `employees`, nhóm theo mục (form cuộn được).
+        """Mọi field nhập được của bảng `employees` (form cuộn được).
 
-        Thứ tự nhóm khớp với cv_schema.py để dễ đối chiếu với "Master HC file".
-        Trạng thái làm việc không có field riêng — điền/xóa "Termination date"
-        là đủ (có ngày = đã nghỉ việc).
+        Thứ tự và nhóm KHÔNG khai ở đây mà lấy từ `_EMP_COLUMN_GROUPS`, nên form
+        luôn cùng thứ tự với bảng và modal Columns. Cột bảng không có ô nhập (tự
+        tính, suy ra) thì không lên form.
         """
+        fields = {spec["key"]: spec for spec in self._employee_fields()}
+        specs = []
+        for title, keys in _EMP_COLUMN_GROUPS:
+            group = [fields.pop(key) for key in
+                     (_FORM_KEYS.get(k, k) for k in keys) if key in fields]
+            if group:
+                specs += [{"kind": "section", "label": title}, *group]
+        if fields:           # field chưa có cột trên bảng: vẫn phải nhập được
+            specs += [{"kind": "section", "label": "Other"}, *fields.values()]
+        return specs
+
+    @staticmethod
+    def _employee_fields():
+        """Ô nhập của từng field — thứ tự ở đây không ảnh hưởng tới form."""
         return [
-            {"kind": "section", "label": "Identity"},
             {"key": "code", "label": "Employee code (EC)", "kind": "text"},
             {"key": "global_code", "label": "Global code", "kind": "text"},
-
-            {"kind": "section", "label": "Personal info"},
             {"key": "full_name", "label": "Full name (*)", "kind": "text", "required": True},
             {"key": "surname", "label": "Surname", "kind": "text"},
             {"key": "middle_name", "label": "Middle name", "kind": "text"},
@@ -1563,8 +1598,6 @@ class EmployeeDbTool(BaseTool):
             {"key": "native_place", "label": "Native place", "kind": "text"},
             {"key": "nationality", "label": "Nationality", "kind": "text"},
             {"key": "religion", "label": "Religion", "kind": "text"},
-
-            {"kind": "section", "label": "Family"},
             {"key": "marriage_status", "label": "Marriage status", "kind": "choice",
              "choices": cv_schema.YES_NO_CHOICES, "allow_empty": True},
             {"key": "marital_status", "label": "Marital status", "kind": "choice",
@@ -1574,13 +1607,10 @@ class EmployeeDbTool(BaseTool):
             {"key": "children_count", "label": "Number of children", "kind": "int"},
             {"key": "children_names", "label": "Children's names (one per line)",
              "kind": "textarea", "height": 3},
-
-            {"kind": "section", "label": "Contact"},
             {"key": "phone", "label": 'Phone (separate multiple with "; ")', "kind": "text"},
             {"key": "email", "label": "Personal email", "kind": "text"},
             {"key": "company_email", "label": "Company email", "kind": "text"},
             {"key": "city", "label": "City (address)", "kind": "text"},
-            {"key": "country", "label": "Country (address)", "kind": "text"},
             {"key": "permanent_address", "label": "Permanent address", "kind": "text"},
             {"key": "temporary_address", "label": "Temporary address", "kind": "text"},
             {"key": "emergency_contact_name", "label": "Emergency contact name",
@@ -1589,8 +1619,6 @@ class EmployeeDbTool(BaseTool):
              "kind": "text"},
             {"key": "emergency_contact_relationship", "label": "Relationship",
              "kind": "text"},
-
-            {"kind": "section", "label": "Education"},
             {"key": "education", "label": "Education level", "kind": "text"},
             {"key": "major", "label": "Major (one per line)", "kind": "textarea",
              "height": 3},
@@ -1599,8 +1627,6 @@ class EmployeeDbTool(BaseTool):
             {"key": "qualification", "label": "Qualification", "kind": "text"},
             {"key": "qualification_vn", "label": "Qualification (VN)",
              "kind": "text"},
-
-            {"kind": "section", "label": "ID · bank · tax · insurance"},
             {"key": "id_no", "label": "ID no.", "kind": "text"},
             {"key": "id_issued_date", "label": "ID issued date (dd/mm/yyyy)",
              "kind": "text"},
@@ -1613,8 +1639,6 @@ class EmployeeDbTool(BaseTool):
             {"key": "tax_code", "label": "Personal tax code", "kind": "text"},
             {"key": "dependants", "label": "Dependants", "kind": "int"},
             {"key": "insurance_book_no", "label": "Insurance book no.", "kind": "text"},
-
-            {"kind": "section", "label": "Organization"},
             {"key": "department_id", "label": "Department",
              "kind": "dropdown", "options": _dept_options},
             {"key": "sub_function", "label": "Function (Common)", "kind": "text"},
@@ -1643,8 +1667,6 @@ class EmployeeDbTool(BaseTool):
             # phỏng vấn ứng viên (xem cv_repository.list_interviewers).
             {"key": "is_interviewer", "label": "Interviews candidates",
              "kind": "choice", "choices": ["1", "0"], "allow_empty": True},
-
-            {"kind": "section", "label": "Contract & working time"},
             {"key": "date_of_employment", "label": "Date of employment (dd/mm/yyyy)",
              "kind": "text"},
             {"key": "seniority_date", "label": "Seniority date (dd/mm/yyyy)",
@@ -1661,13 +1683,9 @@ class EmployeeDbTool(BaseTool):
              "label": "Ending date of contract (dd/mm/yyyy)", "kind": "text"},
             {"key": "changing_date", "label": "Changing date (dd/mm/yyyy)",
              "kind": "text"},
-
-            {"kind": "section", "label": "Termination (filled = resigned)"},
             {"key": "termination_date", "label": "Termination date (dd/mm/yyyy)",
-             "kind": "text"},
+             "kind": "text", "hint": "Filled = resigned"},
             {"key": "leaving_reason", "label": "Reason for leaving", "kind": "text"},
-
-            {"kind": "section", "label": "Notes"},
             {"key": "changing_notes", "label": "Changing notes", "kind": "textarea",
              "height": 3},
             {"key": "updated_changing_date",

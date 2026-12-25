@@ -778,7 +778,7 @@ Trạng thái làm việc **suy ra** từ `termination_date`: có ngày = đã n
 | `phone` | VARCHAR | Phone Number — nhiều số ngăn `; ` |
 | `email` · `company_email` | VARCHAR | Personal Email · Company email |
 | `city` | VARCHAR | City (address)-theo đc thường trú |
-| `country` | VARCHAR | Country (address) |
+| `country` | VARCHAR | Không còn trong file Excel hiện tại; chỉ nhập từ file cũ còn cột *Country (address)*. App không hiện, dữ liệu cũ giữ nguyên |
 | `permanent_address` · `temporary_address` | VARCHAR | Địa chỉ thường trú · Địa chỉ tạm trú |
 | `emergency_contact_name` | VARCHAR | Emergency Contact Name — chỉ HỌ TÊN |
 | `emergency_contact_phone` | VARCHAR | SĐT người báo tin khẩn: ô Excel gộp "tên + số ĐT", import tự tách sang đây |
@@ -861,10 +861,10 @@ CÓ dấu cách ở cuối tên sheet; tiêu đề ở **dòng 6**, dữ liệu 
 lại đây vì file đó không nằm trong repo. Ô tham chiếu `7` = dòng dữ liệu đầu
 tiên, `E`/`I`/`L` = Full name / Date of Birth / Date of Employment.
 
-Chữ cột dưới đây theo bố cục **sau khi bỏ cột *Year of birthday (year)*** — file
-còn **82 cột A→CD**, cột hợp lệ cuối là *Birthday*, sau đó chỉ còn ô header
-trống. (Bản file mẫu ban đầu có 83 cột A→CE: *Year of birthday* ở `BR`, mọi cột
-từ đó về sau lùi một chữ.)
+Chữ cột dưới đây theo bố cục hiện tại: **81 cột A→CC**, cột cuối là *Birthday*,
+sau đó là cột trống. Xa hơn bên phải còn ghi chú và cột phụ rời (CI–CK giữ số
+CCCD cũ, trùng tên cột chính) — app không đọc. File còn sheet ẩn *Personnel
+Data-new (backup)* đứng trước sheet chính.
 
 | Cột | Tiêu đề | Công thức | App xử lý |
 |---|---|---|---|
@@ -874,13 +874,13 @@ từ đó về sau lùi một chữ.)
 | `H` | Middle Name | `=IFERROR(TEXTBEFORE(TEXTAFTER(TRIM(E7)," ")," ",-1),"")` | nt |
 | `N` | Department (short) | `=VLOOKUP([Business Unit (Department)],Code!$B$1:$C$24,2,0)` | tra `departments.short_name`; cột M bỏ qua |
 | `Q` | Full name of manager | `=CONCATENATE(R7," ",T7," ",S7)` — họ + tên đệm + tên | lưu `manager_name`; R/S/T bỏ qua |
-| `BQ` | Year of service | `=(TODAY()-$L7)/365` | **app tự tính lại** (không lưu DB) |
-| `BR` | Age | `=YEAR(NOW())-YEAR(I7)` — theo NĂM SINH, không xét ngày/tháng | **app tự tính lại** (không lưu DB) |
-| `BS` | Age range | `=IF(Age>50,"Over 50",IF(Age>=41,"41-50",IF(Age>=31,"31 - 40",IF(Age>=21,"21 - 30","Under 21"))))` | **app tự tính lại** (không lưu DB) |
-| `BT` | Length of service | `=IF(YoS>5,"5 and more",IF(YoS>3,"3 - 5 years",IF(YoS>=2,"2 - 3 years",IF(YoS>=1,"1- 2 years","less than 1"))))` — `YoS` = *Year of service* | **app tự tính lại** (không lưu DB) |
-| `CD` | Birthday | `=MONTH(I7)` — tháng sinh, để lọc sinh nhật | bỏ qua khi import |
+| `BP` | Year of service | `=(TODAY()-$L7)/365` | **app tự tính lại** (không lưu DB) |
+| `BQ` | Age | `=YEAR(NOW())-YEAR(I7)` — theo NĂM SINH, không xét ngày/tháng | **app tự tính lại** (không lưu DB) |
+| `BR` | Age range | `=IF(Age>50,"Over 50",IF(Age>=41,"41-50",IF(Age>=31,"31 - 40",IF(Age>=21,"21 - 30","Under 21"))))` | **app tự tính lại** (không lưu DB) |
+| `BS` | Length of service | `=IF(YoS>5,"5 and more",IF(YoS>3,"3 - 5 years",IF(YoS>=2,"2 - 3 years",IF(YoS>=1,"1- 2 years","less than 1"))))` — `YoS` = *Year of service* | **app tự tính lại** (không lưu DB) |
+| `CC` | Birthday | `=MONTH(I7)` — tháng sinh, để lọc sinh nhật | bỏ qua khi import |
 
-Cột *Year of birthday (year)* (`BR` ở bản file cũ) — công thức
+Cột *Year of birthday (year)* của bản file cũ — công thức
 `=YEAR(NOW())-YEAR(I7)`, **trùng hệt cột Age** — đã bỏ khỏi cả app lẫn file.
 
 Dropdown (data validation) của file — lưu ý khác với giá trị app đang dùng:
