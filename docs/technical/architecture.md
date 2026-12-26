@@ -13,7 +13,7 @@ app_qt/                 GIAO DIỆN
 ├── base_tool.py        lớp cha của mọi tool
 ├── registry.py         tự phát hiện tool trong app_qt/tools/
 ├── tools/              MỖI FILE = 1 TOOL
-├── components/         table · form_dialog · crud_panel · modal · progress_dialog · task · column_picker · cv_rename ·
+├── components/         table · form_dialog · crud_panel · modal · progress_dialog · task · flow_layout · column_picker · cv_rename ·
 │                       employee_list · coming_soon · resignation_export
 ├── widgets.py          widget dựng sẵn (API .get()/.set()), DateEdit, icon SVG
 ├── dialogs.py          hộp thoại info/error/confirm/choose
@@ -40,6 +40,7 @@ Tất cả ở `%APPDATA%\PersonalToolbox\`:
 |---|---|
 | `candidates.sqlite` | Toàn bộ dữ liệu nghiệp vụ |
 | `config.json` | Cấu hình: section `general` = Settings chung, mỗi tool một section riêng |
+| `mail_merge_sent.json` | Lịch sử gửi của *Mail Merge*: mã băm + thời điểm gửi |
 | `debug.log` | Traceback lỗi (đầy 1 MB thì đổi tên `.1`) |
 
 ## Tool

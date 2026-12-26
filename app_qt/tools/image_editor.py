@@ -22,7 +22,7 @@ import re
 import time
 
 from PySide6.QtCore import (
-    QBuffer, QByteArray, QEvent, QIODevice, QObject, QPoint, QRect, QRectF,
+    QBuffer, QByteArray, QEvent, QIODevice, QObject, QRectF,
     QSize, QStandardPaths, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import (
@@ -30,13 +30,14 @@ from PySide6.QtGui import (
     QPixmap, QShortcut, QTextCursor,
 )
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLayout,
+    QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel,
     QSizePolicy, QStackedLayout, QVBoxLayout, QWidget,
 )
 
 from app.core import image_edit, settings
 from app_qt import theme, widgets
 from app_qt.base_tool import BaseTool
+from app_qt.components.flow_layout import FlowLayout
 from app_qt.components.task import Task
 
 # Cạnh dài tối đa khi phải chuyển định dạng ảnh trước khi gửi (model cũng chỉ
@@ -141,65 +142,6 @@ class _EventHook(QObject):
 
     def eventFilter(self, obj, event):
         return bool(self._fn(obj, event))
-
-
-class _FlowLayout(QLayout):
-    """Xếp widget theo hàng, hết chỗ thì tự xuống dòng (cho dải chip prompt mẫu
-    — cửa sổ hẹp không bị tràn ngang)."""
-
-    def __init__(self, parent=None, spacing=8):
-        super().__init__(parent)
-        self._items = []
-        self._gap = spacing
-        self.setContentsMargins(0, 0, 0, 0)
-
-    def addItem(self, item):
-        self._items.append(item)
-
-    def count(self):
-        return len(self._items)
-
-    def itemAt(self, index):
-        return self._items[index] if 0 <= index < len(self._items) else None
-
-    def takeAt(self, index):
-        return self._items.pop(index) if 0 <= index < len(self._items) else None
-
-    def expandingDirections(self):
-        return Qt.Orientation(0)
-
-    def hasHeightForWidth(self):
-        return True
-
-    def heightForWidth(self, width):
-        return self._arrange(QRect(0, 0, width, 0), apply=False)
-
-    def setGeometry(self, rect):
-        super().setGeometry(rect)
-        self._arrange(rect, apply=True)
-
-    def sizeHint(self):
-        return self.minimumSize()
-
-    def minimumSize(self):
-        size = QSize()
-        for item in self._items:
-            size = size.expandedTo(item.minimumSize())
-        return size
-
-    def _arrange(self, rect, apply):
-        x, y, line_h = rect.x(), rect.y(), 0
-        for item in self._items:
-            hint = item.sizeHint()
-            if x + hint.width() > rect.right() + 1 and line_h > 0:
-                x = rect.x()
-                y += line_h + self._gap
-                line_h = 0
-            if apply:
-                item.setGeometry(QRect(QPoint(x, y), hint))
-            x += hint.width() + self._gap
-            line_h = max(line_h, hint.height())
-        return y + line_h - rect.y()
 
 
 class _Spinner(QWidget):
@@ -485,7 +427,7 @@ class ImageEditorTool(BaseTool):
         quick.setObjectName("FieldLabel")
         chips_row.addWidget(quick, 0, Qt.AlignTop)
         holder = QWidget()
-        flow = _FlowLayout(holder, spacing=6)
+        flow = FlowLayout(holder, spacing=6)
         for label_text, template in image_edit.PROMPT_TEMPLATES:
             chip = widgets.button(holder, label_text, variant="")
             chip.setObjectName("PromptChip")

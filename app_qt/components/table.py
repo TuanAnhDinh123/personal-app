@@ -131,6 +131,7 @@ class DictTableModel(QAbstractTableModel):
         self.rows = list(rows or [])
         self.pk = pk
         self.link_keys = set(link_keys or ())
+        self.tooltip_keys = set()   # cột hiện đủ chữ khi rê chuột (chữ dài bị cắt)
         self.checked = set()   # tập PK của các dòng đang được tick
 
     def rowCount(self, _parent=None):
@@ -161,6 +162,8 @@ class DictTableModel(QAbstractTableModel):
         if role == Qt.TextAlignmentRole:
             align = col[3] if len(col) > 3 else "w"
             return _ALIGN.get(align, _ALIGN["w"])
+        if role == Qt.ToolTipRole and col[0] in self.tooltip_keys:
+            return self._text(index)
         if col[0] in self.link_keys and self._text(index):
             if role == Qt.ForegroundRole:
                 return QColor(theme.PALETTE["--info"])
@@ -323,7 +326,9 @@ class DataTable(QTableView):
         # tác riêng của từng tool, hiện ở ĐẦU menu chuột phải, phía trên nhóm
         # Copy dùng chung. Hàm nhận DANH SÁCH DÒNG đã giải theo _target_rows —
         # tool không cần tự đọc nhóm tick nữa. opts: {"single": True} cho thao
-        # tác chỉ làm được trên 1 dòng. Phần tử `None` = ĐƯỜNG KẺ NGĂN, để tool
+        # tác chỉ làm được trên 1 dòng; {"clicked": True} luôn chạy trên đúng dòng
+        # đang trỏ dù nó nằm trong nhóm tick (bảng tick sẵn gần hết, "single" sẽ
+        # mờ suốt). Phần tử `None` = ĐƯỜNG KẺ NGĂN, để tool
         # tự gom các thao tác cùng loại thành nhóm cho menu dài đỡ rối.
         self._menu_actions = [None if a is None else (a if len(a) > 2 else (*a, {}))
                               for a in (menu_actions or ())]
@@ -606,6 +611,10 @@ class DataTable(QTableView):
                 menu.addSeparator()
                 continue
             label, callback, opts = item
+            if opts.get("clicked"):
+                menu.addAction(label, lambda cb=callback, r=self._model.row_at(idx.row()):
+                               cb([r]))
+                continue
             single = opts.get("single")
             if single and len(rows) > 1:
                 act = menu.addAction(f"{label.rstrip('…')} (pick one row)")

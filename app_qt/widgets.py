@@ -1208,10 +1208,14 @@ class _FetchCombo(ComboBox):
     _loaded = Signal(list)
     _failed = Signal(str)
 
-    def __init__(self, fetch_fn, parent=None):
+    def __init__(self, fetch_fn, parent=None, noun="models",
+                 empty_text="No models available for this key.", keep_blank=False):
         super().__init__(parent)
         self.setEditable(True)
         self.setInsertPolicy(QComboBox.NoInsert)
+        self._noun = noun
+        self._empty_text = empty_text
+        self._keep_blank = keep_blank
         self._fetch_fn = fetch_fn
         self._loading = False
         self._fetched_once = False
@@ -1234,7 +1238,7 @@ class _FetchCombo(ComboBox):
     def _start_fetch(self):
         import threading
         self._loading = True
-        self._set_status("Loading models…")
+        self._set_status(f"Loading {self._noun}…")
 
         def work():
             try:
@@ -1255,8 +1259,12 @@ class _FetchCombo(ComboBox):
         if current:
             i = self.findText(current)
             self.setCurrentIndex(i) if i >= 0 else self.setEditText(current)
+        elif self._keep_blank:
+            # Thêm mục vào combo rỗng thì Qt tự chọn mục đầu → trả lại ô trống.
+            self.setCurrentIndex(-1)
+            self.setEditText("")
         self.blockSignals(False)
-        self._set_status("" if models else "No models available for this key.")
+        self._set_status("" if models else self._empty_text)
         # Người dùng vẫn đang mở danh sách → mở lại để thấy list vừa tải.
         if self.view().isVisible():
             self.hidePopup()
@@ -1264,7 +1272,7 @@ class _FetchCombo(ComboBox):
 
     def _on_failed(self, msg):
         self._loading = False
-        self._set_status(f"Couldn't load models: {msg}")
+        self._set_status(f"Couldn't load {self._noun}: {msg}")
         if self.view().isVisible():
             self.hidePopup()
 
@@ -1275,15 +1283,19 @@ class _FetchCombo(ComboBox):
         self._status.setVisible(bool(text))
 
 
-def model_select_row(parent, label, fetch_fn):
+def model_select_row(parent, label, fetch_fn, **options):
     """Ô chọn Model: combobox bấm vào sẽ tự gọi `fetch_fn()` lấy danh sách model.
 
     fetch_fn() trả về list[str] (chạy nền). Cho gõ tay nếu muốn model ngoài list.
     Trả về ChoiceValue (.get()/.set()) như dropdown; `.widget.reset()` để buộc
     tải lại ở lần mở sau.
+
+    `options` cho danh sách không phải model AI: `noun` (chữ trong "Loading …"),
+    `empty_text` (khi danh sách rỗng), `keep_blank=True` (ô đang trống thì tải
+    xong vẫn trống, không tự chọn mục đầu).
     """
     block, v = _field_block(parent, label)
-    combo = _FetchCombo(fetch_fn, block)
+    combo = _FetchCombo(fetch_fn, block, **options)
     v.addWidget(combo)
     status = QLabel("", block)
     status.setObjectName("Hint")
@@ -1302,10 +1314,11 @@ def checkbox(parent, label, checked=True):
     return BoolValue(cb)
 
 
-def file_row(parent, label, mode="file"):
+def file_row(parent, label, mode="file", file_filter=""):
     """Ô chọn file/thư mục: nhãn + ô đường dẫn + nút Chọn. Trả về StringValue.
 
     mode: "file" (mở file) | "folder" (chọn thư mục) | "save" (lưu file .xlsx).
+    file_filter: loại file hiện trong hộp Browse ở mode "file", vd "Excel (*.xlsx)".
     """
     block, v = _field_block(parent, label)
     row = QHBoxLayout()
@@ -1320,7 +1333,8 @@ def file_row(parent, label, mode="file"):
             path, _ = QFileDialog.getSaveFileName(
                 parent, "Save file", "", "Excel (*.xlsx)")
         else:
-            path, _ = QFileDialog.getOpenFileName(parent, "Choose file")
+            path, _ = QFileDialog.getOpenFileName(
+                parent, "Choose file", "", file_filter)
         if path:
             edit.setText(path)
 

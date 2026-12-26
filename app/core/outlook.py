@@ -397,13 +397,40 @@ def create_meeting(subject, start, end, to, optional="", location="",
         pythoncom.CoUninitialize()
 
 
-def create_mail(to, subject, cc="", html="", body="", attachments=None):
+def _compose(outlook, to, subject, cc="", html="", body="", attachments=None,
+             inline_images=None, inline_attachment=False):
+    """Dựng một mail chưa gửi — phần chung của `create_mail` và `send_mail`
+    (ý nghĩa các tham số: xem `send_mail`)."""
+    mail = outlook.CreateItem(_OL_MAIL_ITEM)
+    mail.To = to
+    if cc:
+        mail.CC = cc
+    mail.Subject = subject
+    attached = [mail.Attachments.Add(str(path)) for path in (attachments or [])]
+    for cid, path in (inline_images or {}).items():
+        props = mail.Attachments.Add(str(path)).PropertyAccessor
+        props.SetProperty(_PR_ATTACH_CONTENT_ID, cid)
+        props.SetProperty(_PR_ATTACHMENT_HIDDEN, True)
+    if inline_attachment and attached:
+        cid = "card0"
+        attached[0].PropertyAccessor.SetProperty(_PR_ATTACH_CONTENT_ID, cid)
+        mail.HTMLBody = f'<img src="cid:{cid}" style="max-width:100%;">'
+    elif html:
+        mail.HTMLBody = html
+    else:
+        mail.Body = body or ""
+    return mail
+
+
+def create_mail(to, subject, cc="", html="", body="", attachments=None,
+                inline_images=None):
     """Mở cửa sổ soạn MAIL THƯỜNG của Outlook đã điền sẵn — KHÔNG tự gửi.
 
     Khác `send_mail` (gửi thẳng) và `create_meeting` (thư mời họp, có giờ + lịch):
     đây chỉ là một mail bình thường hiện lên để người dùng xem lại rồi bấm Send.
     MailItem có sẵn HTMLBody nên đổ HTML thẳng vào, không cần mẹo Word như
     thư mời họp. Cửa sổ mở KHÔNG chặn (modeless) — hàm trả về ngay.
+    `inline_images`: như ở `send_mail`.
     """
     import pythoncom
     import win32com.client
@@ -411,17 +438,8 @@ def create_mail(to, subject, cc="", html="", body="", attachments=None):
     pythoncom.CoInitialize()
     try:
         outlook = win32com.client.Dispatch("Outlook.Application")
-        mail = outlook.CreateItem(_OL_MAIL_ITEM)
-        mail.To = to
-        if cc:
-            mail.CC = cc
-        mail.Subject = subject
-        for path in (attachments or []):
-            mail.Attachments.Add(str(path))
-        if html:
-            mail.HTMLBody = html
-        else:
-            mail.Body = body or ""
+        mail = _compose(outlook, to, subject, cc=cc, html=html, body=body,
+                        attachments=attachments, inline_images=inline_images)
         mail.Display()
         try:
             mail.GetInspector.Activate()
@@ -504,24 +522,9 @@ def send_mail(to, subject, body, cc="", html="", account_smtp=None, attachments=
     pythoncom.CoInitialize()
     try:
         outlook = win32com.client.Dispatch("Outlook.Application")
-        mail = outlook.CreateItem(_OL_MAIL_ITEM)
-        mail.To = to
-        if cc:
-            mail.CC = cc
-        mail.Subject = subject
-        attached = [mail.Attachments.Add(str(path)) for path in (attachments or [])]
-        for cid, path in (inline_images or {}).items():
-            props = mail.Attachments.Add(str(path)).PropertyAccessor
-            props.SetProperty(_PR_ATTACH_CONTENT_ID, cid)
-            props.SetProperty(_PR_ATTACHMENT_HIDDEN, True)
-        if inline_attachment and attached:
-            cid = "card0"
-            attached[0].PropertyAccessor.SetProperty(_PR_ATTACH_CONTENT_ID, cid)
-            mail.HTMLBody = f'<img src="cid:{cid}" style="max-width:100%;">'
-        elif html:
-            mail.HTMLBody = html
-        else:
-            mail.Body = body
+        mail = _compose(outlook, to, subject, cc=cc, html=html, body=body,
+                        attachments=attachments, inline_images=inline_images,
+                        inline_attachment=inline_attachment)
         if deferred_until and deferred_until > datetime.datetime.now():
             mail.DeferredDeliveryTime = _ol_time(deferred_until)
             # ĐỌC LẠI ngay sau khi gán: Outlook parse chuỗi ngày theo LOCALE của
