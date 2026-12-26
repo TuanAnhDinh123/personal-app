@@ -33,7 +33,22 @@ Chọn được nhiều đơn một lượt.
 - **Luôn có người duyệt** trước khi lưu — AI có thể đọc sai chữ viết tay.
 - Chỉ lấy các thông tin có cột trong bảng nhân viên; phần còn lại của đơn (kinh nghiệm, sức khỏe, lương mong muốn, người tham khảo…) bỏ qua.
 - Họ tên tách thành họ / tên đệm / tên theo thứ tự tiếng Việt; nhiều SĐT nối bằng `; `; ngày chuẩn về `dd/mm/yyyy`; tình trạng hôn nhân suy ra cờ Y/N.
-- Ô chọn (giới tính, tình trạng hôn nhân) chỉ nhận đúng nhãn trong danh sách; giá trị lạ để trống cho HR chọn.
+- **Trường có danh mục** (Gender, Marital status, Religion, Relationship, Qualification, ID issued place, Job title, City) chỉ được điền giá trị trong danh mục. AI trả mục nó chọn kèm nguyên văn trong đơn, app kiểm lại cả hai; không khớp thì để trống và hiện dưới ô *Form says: "…"* (chỉ hiển thị, không lưu).
+- **Religion:** có ghi nhưng ngoài danh mục → *Others*; ghi không có tôn giáo → *None*; không trả lời → để trống.
+- **City** suy từ địa chỉ thường trú, dùng tên tỉnh **trước sáp nhập 7/2025**, không dấu. Địa chỉ ghi tỉnh mới mà không chắc tỉnh cũ thì để trống.
+- **Qualification** suy ra hai ô còn lại:
+
+  | Qualification | Qualification (VN) | Education level |
+  |---|---|---|
+  | PhD | Tiến sĩ | PhD |
+  | Master | Thạc sĩ | Master's Degree |
+  | University | Đại Học | Bachelor's Degree |
+  | College | Cao đẳng | College |
+  | Vocational Training | Trung cấp | Diploma |
+  | High School | THPT | High School |
+  | Secondary school | THCS | Secondary School |
+
+- Thông tin đơn không có (production line, loại hợp đồng, giờ làm…) để trống cho HR chọn, không đoán.
 - Kiểm tra trùng theo **mã NV · số CMND/CCCD · họ tên**.
 
 ## 6. Ngoại lệ
@@ -46,4 +61,4 @@ Chọn được nhiều đơn một lượt.
 
 ## 7. Liên quan
 
-- Code: [application_form.py](../../app/core/application_form.py) (thêm/bớt trường đọc: sửa `_FIELDS`) · [employee_db.py](../../app_qt/tools/employee_db.py)
+- Code: [application_form.py](../../app/core/application_form.py) (thêm/bớt trường đọc: sửa `_FIELDS`, trường có danh mục: `_CATALOG_FIELDS`) · [employee_db.py](../../app_qt/tools/employee_db.py) (danh mục gửi cho AI: `_application_form_catalogs`)

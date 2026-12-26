@@ -907,6 +907,67 @@ MIGRATIONS: list[tuple[str, str]] = [
         ALTER TABLE birthday_emails ADD COLUMN created_by INT;
         ALTER TABLE birthday_emails ADD COLUMN updated_by INT;
     '''),
+    # KHỚP DANH MỤC VỚI SHEET "Code" CỦA HR — chỉ sửa dữ liệu, không đổi cấu trúc.
+    # DB mới lấy thẳng từ `SEED_DATA`; lượt này lo cho DB đã nạp danh mục cũ.
+    #
+    #   • Đổi tên thì giữ nguyên id nên nhân viên vẫn trỏ đúng; tên mới đã có sẵn
+    #     thì bỏ qua để không sinh dòng trùng.
+    #   • Dòng thêm mới chỉ chèn khi bảng ĐÃ được seed (dấu vết ở `app_meta`):
+    #     DB mới tinh chạy migration trước khi seed, chèn ở đây là sai thứ tự.
+    #   • Không tăng `version` của bốn khối seed này, kẻo nạp lại cả những dòng
+    #     người dùng đã xóa.
+    ("0010_hr_code_sheet", '''
+        -- levels
+        UPDATE levels SET level_name = 'Operator Lead', updated_at = datetime('now','localtime')
+         WHERE LOWER(TRIM(level_name)) = 'lead operator'
+           AND NOT EXISTS (SELECT 1 FROM levels WHERE LOWER(TRIM(level_name)) = 'operator lead');
+        UPDATE levels SET level_name = 'Asisstant Manager', updated_at = datetime('now','localtime')
+         WHERE LOWER(TRIM(level_name)) = 'assistant manager'
+           AND NOT EXISTS (SELECT 1 FROM levels WHERE LOWER(TRIM(level_name)) = 'asisstant manager');
+        INSERT INTO levels (level_name, sort_order)
+        SELECT v.column1, v.column2 FROM (VALUES ('Shift Controller', 13), ('Assistant Engineer', 14)) v
+         WHERE EXISTS (SELECT 1 FROM app_meta WHERE key LIKE 'seed:levels:%')
+           AND NOT EXISTS (SELECT 1 FROM levels WHERE LOWER(TRIM(level_name)) = LOWER(v.column1));
+
+        -- ID ISSUED PLACE: danh mục + hồ sơ nhân viên
+        UPDATE code_lists SET value = 'Cục cảnh sát', updated_at = datetime('now','localtime')
+         WHERE type = 'ID issued place' AND TRIM(value) = 'Cục cản sát'
+           AND NOT EXISTS (SELECT 1 FROM code_lists
+                            WHERE type = 'ID issued place' AND TRIM(value) = 'Cục cảnh sát');
+        UPDATE employees SET id_issued_place = 'Cục cảnh sát', updated_at = datetime('now','localtime')
+         WHERE TRIM(id_issued_place) = 'Cục cản sát';
+
+        -- COST CENTERS
+        INSERT INTO cost_centers (code, group_function)
+        SELECT 'VN7041', 'Corporate'
+         WHERE EXISTS (SELECT 1 FROM app_meta WHERE key LIKE 'seed:cost_centers:%')
+           AND NOT EXISTS (SELECT 1 FROM cost_centers WHERE UPPER(TRIM(code)) = 'VN7041');
+
+        -- DEPARTMENTS: đổi tên, giữ department_id, short_name, department_name_vn
+        UPDATE departments SET department_name = 'Global Supplier Quality', updated_at = datetime('now','localtime')
+         WHERE LOWER(TRIM(department_name)) = 'global supply quality'
+           AND NOT EXISTS (SELECT 1 FROM departments WHERE LOWER(TRIM(department_name)) = 'global supplier quality');
+        UPDATE departments SET department_name = 'Human Resource', updated_at = datetime('now','localtime')
+         WHERE LOWER(TRIM(department_name)) = 'human resource & administration'
+           AND NOT EXISTS (SELECT 1 FROM departments WHERE LOWER(TRIM(department_name)) = 'human resource');
+        UPDATE departments SET department_name = 'Sale', updated_at = datetime('now','localtime')
+         WHERE LOWER(TRIM(department_name)) = 'sales sea'
+           AND NOT EXISTS (SELECT 1 FROM departments WHERE LOWER(TRIM(department_name)) = 'sale');
+        INSERT INTO departments (department_name, short_name)
+        SELECT 'Global Material Management', 'GMM'
+         WHERE EXISTS (SELECT 1 FROM app_meta WHERE key LIKE 'seed:departments:%')
+           AND NOT EXISTS (SELECT 1 FROM departments
+                            WHERE LOWER(TRIM(department_name)) = 'global material management'
+                               OR UPPER(TRIM(short_name)) = 'GMM');
+
+        -- FUNCTIONS (tra phòng ban theo tên)
+        INSERT INTO functions (function_name, department_id)
+        SELECT v.column1, (SELECT MIN(department_id) FROM departments WHERE LOWER(TRIM(department_name)) = LOWER(v.column2))
+          FROM (VALUES ('PD-Audit', 'Production'), ('OE VN', 'Manufacturing Engineering')) v
+         WHERE EXISTS (SELECT 1 FROM app_meta WHERE key LIKE 'seed:functions:%')
+           AND EXISTS (SELECT 1 FROM departments WHERE LOWER(TRIM(department_name)) = LOWER(v.column2))
+           AND NOT EXISTS (SELECT 1 FROM functions WHERE LOWER(TRIM(function_name)) = LOWER(v.column1));
+    '''),
 ]
 
 # =============================================================================
@@ -915,7 +976,7 @@ MIGRATIONS: list[tuple[str, str]] = [
 #  Mỗi `type` là MỘT danh sách giá trị người dùng tự bảo trì ở Master Data →
 #  "Code lists". Khác `CANDIDATE_STATUS_CHOICES` & các hằng ở cuối file: những
 #  hằng đó là giá trị app dựa vào để chạy logic nên phải cố định trong code,
-#  còn ba danh mục này thuần dữ liệu HR — sửa là chuyện thường ngày, để trong
+#  còn các danh mục này thuần dữ liệu HR — sửa là chuyện thường ngày, để trong
 #  DB thì thêm/bớt không cần dựng lại app.
 #
 #  Hằng dưới đây chỉ liệt kê CÁC LOẠI (giá trị nằm trong DB). Thêm một danh mục
@@ -927,12 +988,168 @@ MIGRATIONS: list[tuple[str, str]] = [
 CODE_TYPE_QUALIFICATION = "Qualification"            # Excel: "Qualification"
 CODE_TYPE_QUALIFICATION_VN = "Qualification (VN)"    # Excel: "Qualification (Việt Nam)"
 CODE_TYPE_ID_ISSUED_PLACE = "ID issued place"        # Excel: "Issued Place" (CCCD nơi cấp)
+CODE_TYPE_RELIGION = "Religion"                      # Excel: "Religion"
+CODE_TYPE_RELATIONSHIP = "Relationship"              # Excel: "Relationship (người liên hệ khẩn cấp)"
+CODE_TYPE_CITY = "City"                              # Excel: "City (address)"
+CODE_TYPE_EDUCATION = "Education level"              # Excel: "Education Level"
+CODE_TYPE_JOB_TITLE = "Job title"                    # Excel: "Job Title (Description)"
+CODE_TYPE_PRODUCTION_LINE = "Production line"        # Excel: "Production Line (Internal)"
+CODE_TYPE_BY_GROUP = "By group"                      # Excel: "BY GROUP"
+CODE_TYPE_WORKING_HOURS = "Working hour/week"        # Excel: "Working hour/week"
+CODE_TYPE_CONTRACT_TYPE = "Type of contract"         # Excel: "Type of contract"
+CODE_TYPE_LABOR_TYPE = "Type of labor"               # Excel: "Type of labor"
+CODE_TYPE_SMART_WORKING = "Smart working"            # Excel: "Eligible -Smart Working Policy Eligible"
 
 CODE_LIST_TYPES = [
     CODE_TYPE_QUALIFICATION,
     CODE_TYPE_QUALIFICATION_VN,
     CODE_TYPE_ID_ISSUED_PLACE,
+    CODE_TYPE_RELIGION,
+    CODE_TYPE_RELATIONSHIP,
+    CODE_TYPE_CITY,
+    CODE_TYPE_EDUCATION,
+    CODE_TYPE_JOB_TITLE,
+    CODE_TYPE_PRODUCTION_LINE,
+    CODE_TYPE_BY_GROUP,
+    CODE_TYPE_WORKING_HOURS,
+    CODE_TYPE_CONTRACT_TYPE,
+    CODE_TYPE_LABOR_TYPE,
+    CODE_TYPE_SMART_WORKING,
 ]
+
+# Giá trị nạp sẵn của các danh mục CHỈ dùng cho ô chọn trên form Employee (Bulk
+# Import và Sync không chặn theo chúng). Thứ tự ở đây là `sort_order`. Cách viết
+# chép nguyên từ file HC, kể cả chỗ sai chính tả ("Tranning", "Scaner Repairer"):
+# sửa ở đây là lệch với file.
+_FORM_CODE_VALUES = {
+    CODE_TYPE_RELIGION: [
+        "Catholicism", "None", "Buddhism", "Caodaism", "Christianity", "Bani",
+        "Brahmanism", "Others",
+    ],
+    CODE_TYPE_RELATIONSHIP: [
+        "Vợ chồng/ Spouse", "Anh chị em/ Sibling", "Ba mẹ/ Parent", "Con cái/ Child",
+        "Khác/ Other",
+    ],
+    CODE_TYPE_CITY: [
+        "An Giang", "Ba Ria Vung Tau", "Bac Lieu", "Ben Tre", "Binh Dinh", "Binh Duong",
+        "Binh Phuoc", "Binh Thuan", "Ca Mau", "Can Tho", "Da Nang", "Dak Lak",
+        "Dak Nong", "Dong Nai", "Dong Thap", "Gia Lai", "Ha Noi", "Ha Tinh",
+        "Hai Phong", "Hau Giang", "Ho Chi Minh", "Hue", "Khanh Hoa", "Kien Giang",
+        "Lam Dong", "Lao Cai", "Long An", "Nam Dinh", "Nghe An", "Ninh Thuan",
+        "Phu Yen", "Quang Nam", "Quang Ngai", "Quang Tri", "Soc Trang", "Tay Ninh",
+        "Thanh Hoa", "Tien Giang", "Tra Vinh", "Tuyen Quang", "Vinh Long", "Bac Giang",
+        "Bac Kan", "Bac Ninh", "Cao Bang", "Dien Bien", "Ha Giang", "Ha Nam",
+        "Hai Duong", "Hoa Binh", "Hung Yen", "Kon Tum", "Lai Chau", "Lang Son",
+        "Ninh Binh", "Phu Tho", "Quang Binh", "Quang Ninh", "Son La", "Thai Binh",
+        "Thai Nguyen", "Vinh Phuc", "Yen Bai",
+    ],
+    CODE_TYPE_EDUCATION: [
+        "Bachelor's Degree", "Master's Degree", "High School", "Diploma", "PhD",
+        "College", "Secondary School",
+    ],
+    CODE_TYPE_JOB_TITLE: [
+        "Accountant SEA", "AME Engineer", "Annotation Supporter",
+        "APAC COO and Vietnam General Director", "APAC Supply Chain Coordinator",
+        "Chief Accountant", "Commodity Manager Custom Mechanics",
+        "DC Territory Account Manager for VN & Thailand", "Electrical Engineer – PXI",
+        "Equipment Engineering Team Leader", "FA VN Key Account Manager",
+        "Facilities Engineer", "Facilities Technician", "FC and Production Manager",
+        "Field Service Engineer", "Global Accounts Payable Specialist",
+        "Global Accounts Payable Supervisor", "Global Accounts Payable Team Leader",
+        "Global Category Manager IT and R&D", "Global Category Specialist",
+        "Global COM Specialist", "Global Logistics Manager APAC",
+        "Global Material Management Specialist", "Global Planner",
+        "Global Supplier Quality Engineer", "Global Supplier Quality Manager",
+        "Global Supplier Quality Senior Engineer", "HR Clerk", "HR Officer",
+        "HR Vietnam Country Manager", "HSE Assistant Manager", "HSE Clerk",
+        "ICT Service Desk Specialist", "Industrial Automation Production Manager",
+        "Local COM", "Logistics & WH Manager", "Logistics Clerk", "Logistics Officer",
+        "Maintenance Technician", "Manufacturing Engineering Manager",
+        "Material Management Specialist", "Material Management Supervisor",
+        "Material Management Team Leader", "ME Clerk", "ME Product Engineer",
+        "ME Testing Engineer", "ME Testing Technician", "Mechanical Engineer",
+        "Operations Quality Coordinator", "Operations Quality Engineer",
+        "Operations Quality Incoming Inspection Engineer",
+        "Operations Quality Incoming Inspection Lead Operator",
+        "Operations Quality Incoming Inspection Operator",
+        "Operations Quality Incoming Inspection Technician",
+        "Operations Quality Manager", "Operations Quality Supervisor",
+        "Operations Quality System and Regulatory Specialist", "PCBA Repair Technician",
+        "PCBA Repairer", "PCBA Testing Engineer", "Planning Manager",
+        "Planning Officer", "Product Audit Lead Operator", "Product Audit Operator",
+        "Product Auditor", "Product Engineer", "Product Engineering Supervisor",
+        "Product Engineering Team Leader", "Product Quality Reliability Team Leader",
+        "Product Quality Reliability Technician",
+        "Product Specialist – Vietnam and Thailand", "Product Testing Engineer",
+        "Production Assistant Manager", "Production Clerk", "Production Engineer",
+        "Production Equipment Repairer", "Production Equipment Technician",
+        "Production Lead Operator", "Production Operator", "Production Repairer",
+        "Production Scrap/MRB Coordinator", "Production Shift Controller",
+        "Production Team Leader", "Production Training Clerk",
+        "Production Training Coordinator", "Project Coordinator",
+        "R&D AI Data Annotation Senior Engineer",
+        "R&D Android Software Engineer Mobile Computing", "R&D Annotation Supporter",
+        "R&D Automation Framework Team Leader",
+        "R&D Data Capture Test Automation Senior Engineer",
+        "R&D Data Capture Test Engineer", "R&D Data Capture Test Senior Engineer",
+        "R&D Data Capture Test Supervisor", "R&D Data Capture Test Team Leader",
+        "R&D Data Capture Testing Engineer",
+        "R&D Embedded Software Engineer Fixed Retail Scanners",
+        "R&D Embedded Software Engineer Handheld Scanners",
+        "R&D Embedded Software Manager Handheld Scanners",
+        "R&D Embedded Software Senior Engineer Fixed Retail Scanners",
+        "R&D Embedded Software Senior Engineer Handheld Scanners",
+        "R&D Embedded Software Supervisor Handheld Scanners",
+        "R&D Embedded Software Team Leader Handheld Scanners",
+        "R&D Global Test Analyst and Procedures Supervisor", "R&D Global Test Engineer",
+        "R&D Global Test Quality Assurance Supervisor",
+        "R&D Global Test Senior Engineer", "R&D Hardware Engineer Global Testing",
+        "R&D Industrial Automation Test Engineer",
+        "R&D Industrial Automation Test Senior Engineer",
+        "R&D Software Engineer Handheld Scanners", "R&D Software Engineer SIS",
+        "R&D Software Engineer Solutions",
+        "R&D Software Engineer Stationary Industrial Scanners",
+        "R&D Software Manager Mobile Computing", "R&D Software Supervisor Solutions",
+        "R&D Software System Engineer", "R&D Software Team Leader SIS",
+        "R&D Test Automation Engineer", "R&D Test Automation Senior Engineer",
+        "R&D Test Engineer Stationary Industrial Scanners", "Scaner Repairer",
+        "Senior Accountant SEA", "Senior Specialist", "Senior Tax Accountant",
+        "SMT Assistant Engineer", "SMT Engineer", "SMT Supervisor", "SMT Technician",
+        "SMT Technician Lead", "Tax Accountant", "Testing Engineering Supervisor",
+        "Testing Engineering Team Leader", "Vietnam FA TAM", "Vietnam ICT Manager",
+        "Vietnam Operation Quality Engineer", "Vietnam Plant Controler",
+        "Vietnam, SEA and Korea Finance Manager", "Warehouse Clerk",
+        "Warehouse Lead Operator", "Warehouse Officer", "Warehouse Operator",
+        "Warehouse Supervisor",
+    ],
+    CODE_TYPE_PRODUCTION_LINE: [
+        "Office", "REPAIR Scanner", "Repair Equipment", "MGL9394 Base", "I/I",
+        "HH01 FFC", "HH07 Base", "PA-B", "HH03 FFC", "MGL9699 Base", "BACKUP", "PNPC",
+        "Tranning", "NEONBASE", "TS", "CBX BASE", "AU01 Base", "QA PA", "FX02 Base",
+        "PA-A", "HH01 Sub", "AU04-BOD", "AU04 Base", "FX05 Sub", "HH02 FFC", "Kitting",
+        "Shipping", "MC01 Base", "R&D Annotation", "SMT", "PA", "RWK-B", "I02", "RWK-A",
+        "I05 Base", "PA-C", "HH06 FFC", "HH05 FFC", "HALO Base", "REPAIR PCBA",
+        "AU04-ILL", "AU03-ILL", "HH03 Sub", "FFCMGL", "PL9699", "RWK-C", "SCA",
+        "Maintanance", "MGL9394 SUB", "PL3233", "AU04-COV", "Receive", "FX04 FFC",
+        "Equipment team", "PL9800", "AU02-BOD", "Hà Nội", "Repair", "Line", "Engineer",
+        "WH", "LAB", "PCBA Repair", "Scanner", "Product audit", "Officer", "Remote",
+    ],
+    CODE_TYPE_BY_GROUP: [
+        "VN Plant", "Corporate", "R&D",
+    ],
+    CODE_TYPE_WORKING_HOURS: [
+        "48", "40",
+    ],
+    CODE_TYPE_CONTRACT_TYPE: [
+        "Indefinite", "Definite",
+    ],
+    CODE_TYPE_LABOR_TYPE: [
+        "Regular", "Agency",
+    ],
+    CODE_TYPE_SMART_WORKING: [
+        "Yes", "No",
+    ],
+}
 
 
 # =============================================================================
@@ -943,7 +1160,9 @@ CODE_LIST_TYPES = [
 #      "seed:<bảng>:v<version>". Xóa dòng đó nếu muốn nạp lại.
 #    • Trong một lần nạp, dòng đã có sẵn (trùng theo cột ở `match`) bị bỏ qua
 #      → không tạo bản ghi trùng và KHÔNG đụng dữ liệu người dùng tự nhập.
-#    • Bổ sung danh mục về sau: thêm dòng vào `rows` rồi TĂNG `version`.
+#    • Bổ sung danh mục về sau: thêm dòng vào `rows` rồi TĂNG `version`. Tăng
+#      version thì nạp lại cả những dòng người dùng đã xóa; chỉ thêm vài dòng thì
+#      INSERT bằng migration cho DB cũ và giữ nguyên version (xem "0010").
 #    • Khối có `lookup` = {cột: (bảng, cột khớp, cột id)} thì ô tương ứng trong
 #      `rows` ghi bằng TÊN (dễ đọc, dễ sửa) và seeder tra sang id lúc nạp — id
 #      tự tăng nên không thể viết thẳng vào đây. Bảng được tra phải nằm TRƯỚC
@@ -961,8 +1180,8 @@ SEED_DATA: dict[str, dict] = {
         "match": ("department_name",),
         "rows": [
             ("Facilities Control",               "FC",   "Cơ sở hạ tầng"),
-            ("Sales SEA",                        "Sale", "Kinh Doanh"),
-            ("Global Supply Quality",            "Gpr",  "Đảm bảo chất lượng nhà cung ứng"),
+            ("Sale",                             "Sale", "Kinh Doanh"),
+            ("Global Supplier Quality",          "Gpr",  "Đảm bảo chất lượng nhà cung ứng"),
             ("Finance",                          "FIN",  "Kế Toán"),
             # Sheet "Code" không có tên tiếng Việt cho phòng ban này.
             ("Global Operations",                "BOM",  ""),
@@ -972,7 +1191,7 @@ SEED_DATA: dict[str, dict] = {
             ("Production Planning",              "PL",   "Kế hoạch sản xuất"),
             ("Logistics",                        "LG",   "Kho vận"),
             ("Quality Assurance",                "QA",   "Đảm bảo chất lượng"),
-            ("Human Resource & Administration",  "HR",   "Nhân sự"),
+            ("Human Resource",                   "HR",   "Nhân sự"),
             ("Research & Development",           "R&D",  "Nghiên cứu và phát triển"),
             ("Global Planning",                  "GP",   "Kế hoạch sản xuất toàn cầu"),
             ("Global Logistics",                 "GL",   "Kho vận toàn cầu"),
@@ -981,6 +1200,8 @@ SEED_DATA: dict[str, dict] = {
             ("Local COM",                        "COM",  "Quản lí đơn hàng"),
             ("Global COM",                       "GCOM", "Quản lí đơn hàng toàn cầu"),
             ("Purchasing/Indirect Material",     "Gpr",  "Quản lí nhà cung cấp"),
+            # Chưa có tên tiếng Việt — HR điền ở Master Data → Departments.
+            ("Global Material Management",       "GMM",  ""),
         ],
     },
     # Nhóm nhỏ bên trong phòng ban (Excel "Function (Common)"). Cột thứ hai ghi
@@ -1005,11 +1226,13 @@ SEED_DATA: dict[str, dict] = {
             ("FIN",   "Finance"),
             ("BOM",   "Global Operations"),
             ("PD",    "Production"),
+            ("PD-Audit", "Production"),
             ("ME",    "Manufacturing Engineering"),
+            ("OE VN", "Manufacturing Engineering"),
             ("PL",    "Production Planning"),
             ("LG",    "Logistics"),
             ("QA",    "Quality Assurance"),
-            ("HRA",   "Human Resource & Administration"),
+            ("HRA",   "Human Resource"),
             ("GP",    "Global Planning"),
             ("GL",    "Global Logistics"),
             ("COM",   "Local COM"),
@@ -1018,7 +1241,7 @@ SEED_DATA: dict[str, dict] = {
             ("GMM",   "Materials Management"),
             ("IT",    "Information Technology"),
             ("GPr",   "Global Procurement"),
-            ("TS",    "Sales SEA"),
+            ("TS",    "Sale"),
             # R&D — các nhóm sản phẩm & nhóm kiểm thử.
             ("R&D",                       "Research & Development"),
             ("HHS",                       "Research & Development"),
@@ -1069,7 +1292,8 @@ SEED_DATA: dict[str, dict] = {
             ("VN3041", "R&D"), ("VN3051", "R&D"), ("VN3061", "R&D"),
             ("VN4112", "Corporate"), ("VN4120", "Corporate"), ("VN4211", "Corporate"),
             ("VN6021", "Corporate"), ("VN7010", "Corporate"), ("VN7031", "Corporate"),
-            ("VN7032", "Corporate"), ("VN7040", "Corporate"), ("VN7043", "Corporate"),
+            ("VN7032", "Corporate"), ("VN7040", "Corporate"), ("VN7041", "Corporate"),
+            ("VN7043", "Corporate"),
         ],
     },
     "levels": {
@@ -1084,18 +1308,21 @@ SEED_DATA: dict[str, dict] = {
             ("Supervisor",        5),
             ("Technician",        6),
             ("Clerk",             7),
-            ("Lead Operator",     8),
-            ("Assistant Manager", 9),
+            ("Operator Lead",     8),
+            # Sai chính tả nhưng ĐÚNG như file HC — sửa là Bulk Import không khớp.
+            ("Asisstant Manager", 9),
             ("Operator",          10),
             ("Technician Lead",   11),
             ("Team Leader",       12),
+            ("Shift Controller",  13),
+            ("Assistant Engineer", 14),
         ],
     },
     # Các danh mục MỘT CỘT, phân biệt bằng `type` (xem CODE_LIST_TYPES).
     # `sort_order` giữ đúng thứ tự các giá trị trong sheet "Code" để dropdown
     # trên app đọc ra giống hệt dropdown HR đang dùng bên Excel.
     "code_lists": {
-        "version": 1,
+        "version": 2,
         "columns": ("type", "value", "sort_order"),
         "match": ("type", "value"),
         "rows": [
@@ -1121,7 +1348,11 @@ SEED_DATA: dict[str, dict] = {
             (CODE_TYPE_ID_ISSUED_PLACE,
              "Cục trưởng cục cảnh sát ĐKQL cư trú và DLQG về dân cư", 2),
             (CODE_TYPE_ID_ISSUED_PLACE, "Bộ công an",  3),
-            (CODE_TYPE_ID_ISSUED_PLACE, "Cục cản sát", 4),
+            (CODE_TYPE_ID_ISSUED_PLACE, "Cục cảnh sát", 4),
+
+            *((code_type, value, order)
+              for code_type, values in _FORM_CODE_VALUES.items()
+              for order, value in enumerate(values, start=1)),
         ],
     },
 }
@@ -1315,12 +1546,14 @@ SKILL_SOURCE_CHOICES = ["CV", "Manual"]
 
 # ── Nhân viên ────────────────────────────────────────────────────────────
 GENDER_CHOICES = ["Male", "Female", "Other"]
+# Form Employee chỉ nhận hai giá trị file HC có (M/F).
+EMPLOYEE_GENDER_CHOICES = ["Male", "Female"]
 
 # Nhãn trạng thái làm việc để hiển thị/lọc. Đây là giá trị SUY RA từ
 # `employees.termination_date` (rỗng = Working, có ngày = Resigned).
 EMPLOYEE_STATUS_CHOICES = ["Working", "Resigned"]
 
-CONTRACT_PERMANENCY_CHOICES = ["Permanent", "Temporary", "Fixed Term", "Expat"]
+CONTRACT_PERMANENCY_CHOICES = ["Permanent", "Fixed Term", "Expat"]
 DIRECT_INDIRECT_CHOICES = ["Direct", "Indirect"]
 YES_NO_CHOICES = ["Y", "N"]                     # Marriage status (Yes)
 MARITAL_STATUS_CHOICES = ["Single", "Married", "Divorced", "Widowed"]

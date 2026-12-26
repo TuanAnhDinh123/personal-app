@@ -2,15 +2,21 @@
 
 Dựng field từ danh sách `specs`. Mỗi spec là dict {"key","label","kind"[,...]}:
     kind ∈ text | int | decimal | textarea | file | dropdown | choice | section
-  - dropdown: "options" = dict {tên → id} (hoặc callable trả dict);
-              "searchable": True → gõ được để lọc (mặc định False).
-  - choice:   "choices" = list[str]; "allow_empty" (mặc định False).
+  - dropdown: "options" = dict {tên → id} (hoặc callable trả dict).
+  - choice:   "choices" = list[str] (hoặc callable trả list); "allow_empty"
+              (mặc định False).
+  - dropdown · choice đều nhận:
+      "searchable": True   → gõ được để lọc; xóa trắng ô = None (mặc định False).
+      "keep_unknown": True → (cần searchable) giá trị hiện có nằm ngoài danh
+              sách thì giữ nguyên và cảnh báo dưới ô, thay vì thành None.
   - file:     "filetypes" = list[(nhãn, "*.ext *.ext2")].
   - section:  chỉ hiện tiêu đề nhóm.
   - "required": True → bắt buộc nhập.
   - "hint":     dòng chữ nhỏ mờ ngay dưới ô — giải thích cách nhập cho những ô
                 mà nhìn thôi không đoán ra quy ước (vd ô nhập nhiều dòng).
+  - "notice":   dòng cảnh báo dưới ô — điều cần xem lại của RIÊNG bản ghi này.
 """
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QFileDialog, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QVBoxLayout,
     QWidget,
@@ -30,6 +36,12 @@ def _num(text, kind):
         return int(float(s)) if kind == "int" else float(s)
     except ValueError:
         return None
+
+
+def _picked(combo):
+    """Tên mục ĐANG CHỌN ("" = chưa chọn). Đọc theo index: `currentText()` của ô
+    gõ được là chữ đang gõ, chưa chắc là một mục thật."""
+    return combo.itemText(combo.currentIndex())
 
 
 def _filter_str(filetypes):
@@ -97,6 +109,38 @@ class FormDialog(ModalDialog):
         lbl.setObjectName("FieldLabel")
         lbl.setContentsMargins(0, 8, 0, 2)
         self._form_col.addWidget(lbl)
+
+    def _notice(self, form, text):
+        """Dòng cảnh báo ngay dưới ô vừa thêm."""
+        lbl = QLabel(text, form)
+        lbl.setObjectName("FieldNotice")
+        lbl.setTextFormat(Qt.PlainText)   # chữ lấy từ dữ liệu, không phải HTML
+        lbl.setWordWrap(True)
+        lbl.setContentsMargins(0, 2, 0, 0)
+        self._form_col.addWidget(lbl)
+        return lbl
+
+    def _searchable_combo(self, form, names, cur_name, unknown=""):
+        """Ô chọn gõ được. `cur_name` = mục chọn sẵn ("" = chưa chọn).
+
+        `unknown` = nhãn của giá trị hiện có nhưng nằm ngoài danh sách: thêm tạm
+        thành một mục và chọn sẵn, để bấm Save mà không đụng tới ô thì giá trị
+        còn nguyên. Mục này không tham gia khớp khi gõ.
+        """
+        # Xóa hết chữ rồi rời ô = bỏ chọn (giá trị None, như '— None —').
+        combo = widgets.SearchableComboBox(form, allow_none=True)
+        combo.set_unmatched({_NONE, unknown} if unknown else {_NONE})
+        combo.addItems([_NONE, *names, *([unknown] if unknown else [])])
+        # Chọn theo INDEX: setCurrentText của combo gõ được chỉ đổi chữ.
+        combo.setCurrentIndex(max(combo.findText(unknown or cur_name or _NONE), 0))
+        self._form_col.addWidget(combo)
+        self._searchables.append(combo)
+        if unknown:
+            lbl = self._notice(form, f'Current value "{unknown}" is not in the list. '
+                                     "It is kept unless you choose another one.")
+            combo.currentIndexChanged.connect(
+                lambda i, c=combo: lbl.setVisible(c.itemText(i) == unknown))
+        return combo
 
     def _add_field(self, widget, grow=False):
         """Thêm widget vào form. `grow=True` → widget nở kín chiều cao còn lại của
@@ -176,37 +220,52 @@ class FormDialog(ModalDialog):
             elif kind == "dropdown":
                 opts = spec["options"]() if callable(spec["options"]) else spec["options"]
                 self._label(form, label)
-                if spec.get("searchable"):
-                    # Xóa hết chữ rồi rời ô = bỏ chọn (giá trị None, như '— None —').
-                    combo = widgets.SearchableComboBox(form, allow_none=True)
-                    combo.set_unmatched({_NONE})
-                    self._searchables.append(combo)
-                else:
-                    combo = widgets.ComboBox(form)
-                combo.addItems([_NONE] + list(opts))
                 try:
                     cur_id = self._current[key] if self._current is not None else None
                 except (KeyError, IndexError):
                     cur_id = None
                 cur_name = next((n for n, i in opts.items() if i == cur_id), _NONE)
-                # Chọn theo INDEX: setCurrentText của combo gõ được chỉ đổi chữ.
-                combo.setCurrentIndex(max(combo.findText(cur_name), 0))
-                self._form_col.addWidget(combo)
-                self._getters[key] = lambda c=combo, o=opts: o.get(c.currentText())
+                if spec.get("searchable"):
+                    unknown = ""
+                    if (spec.get("keep_unknown") and cur_name == _NONE
+                            and cur_id is not None):
+                        unknown = f"#{cur_id}"
+                        opts = {**opts, unknown: cur_id}
+                    combo = self._searchable_combo(
+                        form, [n for n in opts if n != unknown], cur_name, unknown)
+                else:
+                    combo = widgets.ComboBox(form)
+                    combo.addItems([_NONE] + list(opts))
+                    combo.setCurrentIndex(max(combo.findText(cur_name), 0))
+                    self._form_col.addWidget(combo)
+                self._getters[key] = lambda c=combo, o=opts: o.get(_picked(c))
 
             elif kind == "choice":
-                choices = list(spec["choices"])
+                choices = spec["choices"]
+                choices = list(choices() if callable(choices) else choices)
                 allow_empty = spec.get("allow_empty", False)
                 values = ([_NONE] + choices) if allow_empty else choices
                 self._label(form, label)
-                combo = widgets.ComboBox(form)
-                combo.addItems(values)
                 cur = self._cur(key)
-                combo.setCurrentText(cur if cur else (_NONE if allow_empty else choices[0]))
-                self._form_col.addWidget(combo)
-                self._getters[key] = lambda c=combo: (None if c.currentText() == _NONE
-                                                      else c.currentText())
+                if spec.get("searchable"):
+                    names = list(dict.fromkeys(choices))   # danh mục có thể trùng tên
+                    text = str(cur).strip()
+                    # Chỉ lệch hoa/thường thì vẫn là mục đó.
+                    match = next((n for n in names if n == text), None) or next(
+                        (n for n in names if n.lower() == text.lower()), "")
+                    unknown = text if spec.get("keep_unknown") and not match else ""
+                    combo = self._searchable_combo(form, names, match, unknown)
+                else:
+                    combo = widgets.ComboBox(form)
+                    combo.addItems(values)
+                    combo.setCurrentText(
+                        cur if cur else (_NONE if allow_empty else choices[0]))
+                    self._form_col.addWidget(combo)
+                self._getters[key] = lambda c=combo: (
+                    None if _picked(c) in ("", _NONE) else _picked(c))
 
+            if spec.get("notice"):
+                self._notice(form, spec["notice"])
             if spec.get("hint"):
                 hint = QLabel(spec["hint"], form)
                 hint.setObjectName("Hint")

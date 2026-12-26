@@ -51,7 +51,16 @@ File *Personnel Data* là nguồn sự thật về nhân sự. App giữ một b
 - **Emergency Contact Name:** file gộp tên và SĐT trong một ô; lúc nhập app tách thành hai cột, *Copy row* thì ghép lại.
 - **Cột tự tính** (*Age, Age range, Year of service, Length of service*) không lưu, tính lại mỗi lần xem theo đúng công thức của file.
 - **Form nhập nhân viên** (*Add*, duyệt đơn dự tuyển) có thứ tự và nhóm giống bảng và modal *Columns*.
-- **Copy row** dán **giá trị** (kể cả cột mà file vốn dùng công thức); chỉ dán **công thức** cho cột phụ thuộc ngày hôm nay (*Figures*) hoặc app không có dữ liệu (*Count, Birthday*). Công thức chạy được ở mọi dòng, không cần Excel Table. *Department (short)* dán mã viết tắt.
+- **Ô có danh mục trên form** chỉ nhận giá trị trong danh mục: chọn từ danh sách hoặc gõ vài chữ để tìm (không cần dấu). Xóa trắng = để trống; gõ dở rồi *Save* thì app chốt về mục khớp duy nhất, không khớp thì giữ lựa chọn trước đó.
+
+  | Danh mục | Ô trên form |
+  |---|---|
+  | *Code lists* | Religion · Relationship · City · Education level · Qualification · Qualification (VN) · ID issued place · Job title · Production line · By group · Working hour/week · Type of contract · Type of labor · Smart working |
+  | Trang riêng ở *Master Data* | Department · Function (Common) · Cost center · Employee type · Job level |
+  | Cố định trong app | Gender (Male/Female) · Marital status · Permanent/Temporary contract (Permanent, Fixed Term, Expat) · Direct/Indirect |
+
+  *BC/WC* không có ô nhập, suy từ *Employee type*.
+- **Copy row** dán **giá trị** (kể cả cột mà file vốn dùng công thức); chỉ dán **công thức** cho cột phụ thuộc ngày hôm nay (*Figures*) hoặc app không có dữ liệu (*Count, Birthday*). Công thức chạy được ở mọi dòng, không cần Excel Table. *Department (short)* dán mã viết tắt, *Gender* dán `M`/`F`.
 - Mỗi lần đọc file, app so dòng tiêu đề với bố cục chuẩn và cảnh báo kèm chữ cái cột nếu lệch, vì *Copy row* dán theo vị trí cột.
 
 ## 6. Ngoại lệ
@@ -60,6 +69,7 @@ File *Personnel Data* là nguồn sự thật về nhân sự. App giữ một b
 |---|---|
 | Ô không khớp danh mục / danh sách cố định | Chặn cả lượt nhập, liệt kê từng ô kèm số dòng Excel |
 | Mã NV đã tồn tại | Hỏi: bỏ qua các mã trùng và nhập phần còn lại, hoặc hủy |
+| Form mở với giá trị nằm ngoài danh mục | Giữ nguyên giá trị, cảnh báo dưới ô cho tới khi chọn mục khác |
 | Cột lạ, hoặc cột nằm ngoài bảng chính | Bỏ qua, báo tên cột |
 | File cũ còn cột *Country (address)* | Vẫn nhập vào DB, nhưng app không hiện cột này |
 | Dòng không có họ tên, mã NV, mã global hay email | Bỏ qua |

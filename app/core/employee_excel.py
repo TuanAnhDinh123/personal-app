@@ -69,6 +69,12 @@ def emergency_contact_cell(row) -> str:
     return "\n".join(p for p in (name, phone) if p)
 
 
+def gender_cell(row) -> str:
+    """Ô "Gender" của file ghi M/F, còn DB lưu Male/Female."""
+    value = str(row_value(row, "gender")).strip()
+    return {"Male": "M", "Female": "F"}.get(value, value)
+
+
 class Col(NamedTuple):
     """Một cột của file Excel.
 
@@ -154,7 +160,8 @@ COLUMNS = [
         aliases=("Middle name",), label="Middle name"),
     Col("Date of Birth", "date_of_birth", aliases=("DOB",),                     # I
         label="Date of birth", align="center"),
-    Col("Gender", "gender", label="Gender", align="center"),                    # J
+    Col("Gender", "gender", copy=gender_cell, label="Gender",               # J
+        align="center"),
     Col("Phone Number", "phone", aliases=("Phone",), label="Phone"),            # K
     Col("Date of Employment", "date_of_employment",                             # L
         label="Date of employment", align="center"),

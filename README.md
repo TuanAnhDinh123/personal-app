@@ -10,6 +10,7 @@ Tài liệu chi tiết: [docs/business/](docs/business/overview.md) (nghiệp v�
 | `Personal_Tool.bat` | Dùng hằng ngày. Lần đầu tự tạo `.venv` và cài thư viện |
 | `Debug_Personal_Tool.bat` | App lỗi: mở kèm cửa sổ console để đọc traceback |
 | `python main.py` | Chạy tay sau `pip install -r requirements.txt` |
+| `.venv/bin/python main.py` | Chạy trên macOS (file `.bat` chỉ chạy được trên Windows), từ thư mục gốc repo |
 
 Cần Python 3 (lúc cài nhớ tick *Add python.exe to PATH*). Tính năng Outlook/Excel cần Office desktop.
 
@@ -86,4 +87,3 @@ pyinstaller --onefile --noconsole --icon=icon_app.ico --name personal_app ^
 - `--collect-submodules app_qt.tools`: tool được nạp động, thiếu cờ này thì bản `.exe` không có tool nào.
 - `--add-data`: icon, QSS và bộ icon SVG được đọc từ đĩa lúc chạy.
 - Kết quả: `dist\personal_app.exe`.
-test push

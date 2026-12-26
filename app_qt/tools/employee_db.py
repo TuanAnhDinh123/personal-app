@@ -310,6 +310,41 @@ def _employee_type_options():
     return out
 
 
+# Ô chọn của form nhân viên: gõ để tìm, chỉ nhận mục có trong danh mục; giá trị
+# cũ nằm ngoài danh mục thì giữ lại và cảnh báo (xem FormDialog).
+_SEARCHABLE = {"searchable": True, "keep_unknown": True}
+
+
+def _codes(code_type):
+    """Hàm nạp một danh mục Code lists — đọc DB lúc MỞ FORM nên giá trị vừa thêm
+    ở Master Data hiện ra ngay."""
+    return lambda: repo.list_code_values(code_type)
+
+
+def _pick(key, label, choices):
+    """Ô nhập lưu TEXT, chọn từ danh mục. `choices` = list hoặc hàm trả list."""
+    return {"key": key, "label": label, "kind": "choice", "choices": choices,
+            "allow_empty": True, **_SEARCHABLE}
+
+
+def _application_form_catalogs():
+    """{field: danh sách giá trị hợp lệ} cho lượt AI đọc đơn dự tuyển."""
+    return {
+        "gender": cv_schema.EMPLOYEE_GENDER_CHOICES,
+        "marital_status": cv_schema.MARITAL_STATUS_CHOICES,
+        **{field: repo.list_code_values(code_type) for field, code_type in (
+            ("religion", cv_schema.CODE_TYPE_RELIGION),
+            ("emergency_contact_relationship", cv_schema.CODE_TYPE_RELATIONSHIP),
+            ("city", cv_schema.CODE_TYPE_CITY),
+            ("qualification", cv_schema.CODE_TYPE_QUALIFICATION),
+            ("qualification_vn", cv_schema.CODE_TYPE_QUALIFICATION_VN),
+            ("education", cv_schema.CODE_TYPE_EDUCATION),
+            ("id_issued_place", cv_schema.CODE_TYPE_ID_ISSUED_PLACE),
+            ("job_title", cv_schema.CODE_TYPE_JOB_TITLE),
+        )},
+    }
+
+
 # Bốn cột TEXT trong file Excel được tra sang id của bảng danh mục khi import.
 # (sentinel trong rec, field DB, hàm nạp danh mục, cột khớp, cột id, tên cột Excel)
 #
@@ -1480,6 +1515,7 @@ class EmployeeDbTool(BaseTool):
             return
 
         total = len(paths)
+        catalogs = _application_form_catalogs()
 
         def job(ctx):
             # Đọc TUẦN TỰ từng đơn; một đơn lỗi (hết hạn mức key, file hỏng) chỉ
@@ -1495,8 +1531,8 @@ class EmployeeDbTool(BaseTool):
                     ctx.log(f"… {n}: {reason} — retry {attempt} in {wait}s")
 
                 try:
-                    rec = application_form.extract(
-                        api_key, model, path, on_retry=on_retry,
+                    rec, form_says = application_form.extract(
+                        api_key, model, path, catalogs, on_retry=on_retry,
                         should_cancel=lambda: ctx.cancelled)
                 except application_form.Cancelled:
                     ctx.log(f"✋ Cancelled while reading {name}.")
@@ -1506,7 +1542,7 @@ class EmployeeDbTool(BaseTool):
                     ctx.log(f"⛔ {name}: {exc}")
                     ctx.step()
                     continue
-                results.append((name, rec))
+                results.append((name, rec, form_says))
                 ctx.log(f"✅ {name} — {rec.get('full_name') or 'no name found'} "
                         f"({len(rec)} fields)")
                 ctx.step()
@@ -1529,10 +1565,15 @@ class EmployeeDbTool(BaseTool):
     def _review_forms(self, results):
         """Mở form nhập liệu điền sẵn cho TỪNG đơn đã đọc để HR duyệt rồi lưu."""
         added = 0
-        for i, (name, rec) in enumerate(results, start=1):
+        for i, (name, rec, form_says) in enumerate(results, start=1):
+            # Ô mà đơn có ghi nhưng không khớp danh mục: để trống, kèm nguyên văn
+            # cho HR tự chọn. Chỉ hiển thị, không nằm trong dữ liệu được lưu.
+            specs = [{**spec, "notice": f'Form says: "{form_says[spec["key"]]}"'}
+                     if spec.get("key") in form_says else spec
+                     for spec in self._employee_form_specs()]
             saved = FormDialog(
                 self._root, f"Review employee {i}/{len(results)} · {name}",
-                self._employee_form_specs(), rec, on_save=self._save_from_form,
+                specs, rec, on_save=self._save_from_form,
                 size="lg").run()
             if saved:
                 added += 1
@@ -1592,16 +1633,19 @@ class EmployeeDbTool(BaseTool):
             {"key": "middle_name", "label": "Middle name", "kind": "text"},
             {"key": "name", "label": "Name", "kind": "text"},
             {"key": "date_of_birth", "label": "Date of birth (dd/mm/yyyy)", "kind": "text"},
-            {"key": "gender", "label": "Gender", "kind": "choice",
-             "choices": cv_schema.GENDER_CHOICES, "allow_empty": True},
+            _pick("gender", "Gender",
+                  cv_schema.EMPLOYEE_GENDER_CHOICES),
             {"key": "place_of_birth", "label": "Place of birth", "kind": "text"},
             {"key": "native_place", "label": "Native place", "kind": "text"},
             {"key": "nationality", "label": "Nationality", "kind": "text"},
-            {"key": "religion", "label": "Religion", "kind": "text"},
+            _pick("religion", "Religion",
+                  _codes(cv_schema.CODE_TYPE_RELIGION))
+            | {"hint": 'Choose "None" for no religion; '
+                       '"— None —" means not filled in.'},
             {"key": "marriage_status", "label": "Marriage status", "kind": "choice",
              "choices": cv_schema.YES_NO_CHOICES, "allow_empty": True},
-            {"key": "marital_status", "label": "Marital status", "kind": "choice",
-             "choices": cv_schema.MARITAL_STATUS_CHOICES, "allow_empty": True},
+            _pick("marital_status", "Marital status",
+                  cv_schema.MARITAL_STATUS_CHOICES),
             {"key": "spouse_name", "label": "Spouse name", "kind": "text"},
             {"key": "spouse_dob", "label": "Spouse date (dd/mm/yyyy)", "kind": "text"},
             {"key": "children_count", "label": "Number of children", "kind": "int"},
@@ -1610,27 +1654,31 @@ class EmployeeDbTool(BaseTool):
             {"key": "phone", "label": 'Phone (separate multiple with "; ")', "kind": "text"},
             {"key": "email", "label": "Personal email", "kind": "text"},
             {"key": "company_email", "label": "Company email", "kind": "text"},
-            {"key": "city", "label": "City (address)", "kind": "text"},
+            _pick("city", "City (address)",
+                  _codes(cv_schema.CODE_TYPE_CITY)),
             {"key": "permanent_address", "label": "Permanent address", "kind": "text"},
             {"key": "temporary_address", "label": "Temporary address", "kind": "text"},
             {"key": "emergency_contact_name", "label": "Emergency contact name",
              "kind": "text"},
             {"key": "emergency_contact_phone", "label": "Emergency contact phone",
              "kind": "text"},
-            {"key": "emergency_contact_relationship", "label": "Relationship",
-             "kind": "text"},
-            {"key": "education", "label": "Education level", "kind": "text"},
+            _pick("emergency_contact_relationship", "Relationship",
+                  _codes(cv_schema.CODE_TYPE_RELATIONSHIP)),
+            _pick("education", "Education level",
+                  _codes(cv_schema.CODE_TYPE_EDUCATION)),
             {"key": "major", "label": "Major (one per line)", "kind": "textarea",
              "height": 3},
             {"key": "graduation_year", "label": "Year of graduated", "kind": "text"},
             {"key": "school_name", "label": "School name", "kind": "text"},
-            {"key": "qualification", "label": "Qualification", "kind": "text"},
-            {"key": "qualification_vn", "label": "Qualification (VN)",
-             "kind": "text"},
+            _pick("qualification", "Qualification",
+                  _codes(cv_schema.CODE_TYPE_QUALIFICATION)),
+            _pick("qualification_vn", "Qualification (VN)",
+                  _codes(cv_schema.CODE_TYPE_QUALIFICATION_VN)),
             {"key": "id_no", "label": "ID no.", "kind": "text"},
             {"key": "id_issued_date", "label": "ID issued date (dd/mm/yyyy)",
              "kind": "text"},
-            {"key": "id_issued_place", "label": "ID issued place", "kind": "text"},
+            _pick("id_issued_place", "ID issued place",
+                  _codes(cv_schema.CODE_TYPE_ID_ISSUED_PLACE)),
             {"key": "passport_no", "label": "Passport no.", "kind": "text"},
             {"key": "passport_issued_date",
              "label": "Passport issued date (dd/mm/yyyy)", "kind": "text"},
@@ -1639,29 +1687,32 @@ class EmployeeDbTool(BaseTool):
             {"key": "tax_code", "label": "Personal tax code", "kind": "text"},
             {"key": "dependants", "label": "Dependants", "kind": "int"},
             {"key": "insurance_book_no", "label": "Insurance book no.", "kind": "text"},
-            {"key": "department_id", "label": "Department",
-             "kind": "dropdown", "options": _dept_options},
-            {"key": "sub_function", "label": "Function (Common)", "kind": "text"},
-            {"key": "cost_center_id", "label": "New cost center",
-             "kind": "dropdown", "options": _cost_center_options},
+            {"key": "department_id", "label": "Department", "kind": "dropdown",
+             "options": _dept_options, **_SEARCHABLE},
+            _pick("sub_function", "Function (Common)", repo.list_function_names),
+            {"key": "cost_center_id", "label": "New cost center", "kind": "dropdown",
+             "options": _cost_center_options, **_SEARCHABLE},
             {"key": "employee_type_id", "label": "Employee type (IBC/DBC/WC)",
-             "kind": "dropdown", "options": _employee_type_options},
+             "kind": "dropdown", "options": _employee_type_options, **_SEARCHABLE},
             {"key": "level_id", "label": "Job level", "kind": "dropdown",
-             "options": _level_options},
+             "options": _level_options, **_SEARCHABLE},
             {"key": "manager_name", "label": "Full name of manager", "kind": "text"},
-            {"key": "job_title", "label": "Job title (description)", "kind": "text"},
+            _pick("job_title", "Job title (description)",
+                  _codes(cv_schema.CODE_TYPE_JOB_TITLE)),
             {"key": "current_position", "label": "Current position", "kind": "text"},
             {"key": "time_in_position", "label": "Time in position", "kind": "text"},
-            {"key": "by_group", "label": "By group", "kind": "text"},
-            {"key": "labor_type", "label": "Type of labor", "kind": "text"},
-            {"key": "production_line", "label": "Production line (internal)",
-             "kind": "text"},
+            _pick("by_group", "By group",
+                  _codes(cv_schema.CODE_TYPE_BY_GROUP)),
+            _pick("labor_type", "Type of labor",
+                  _codes(cv_schema.CODE_TYPE_LABOR_TYPE)),
+            _pick("production_line", "Production line (internal)",
+                  _codes(cv_schema.CODE_TYPE_PRODUCTION_LINE)),
             {"key": "operator_skill", "label": "Operator skill", "kind": "text"},
             {"key": "driving_forklift", "label": "Driving forklift", "kind": "text"},
-            {"key": "working_hours_per_week", "label": "Working hour/week",
-             "kind": "text"},
-            {"key": "smart_working_eligible",
-             "label": "Smart working policy eligible", "kind": "text"},
+            _pick("working_hours_per_week", "Working hour/week",
+                  _codes(cv_schema.CODE_TYPE_WORKING_HOURS)),
+            _pick("smart_working_eligible", "Smart working policy eligible",
+                  _codes(cv_schema.CODE_TYPE_SMART_WORKING)),
             {"key": "er_jrf", "label": "#ER/JRF", "kind": "text"},
             # Đánh dấu để lọc sẵn danh sách người phỏng vấn khi nhập kết quả
             # phỏng vấn ứng viên (xem cv_repository.list_interviewers).
@@ -1671,12 +1722,12 @@ class EmployeeDbTool(BaseTool):
              "kind": "text"},
             {"key": "seniority_date", "label": "Seniority date (dd/mm/yyyy)",
              "kind": "text"},
-            {"key": "contract_permanency", "label": "Permanent/Temporary contract",
-             "kind": "choice", "choices": cv_schema.CONTRACT_PERMANENCY_CHOICES,
-             "allow_empty": True},
-            {"key": "direct_indirect", "label": "Direct/Indirect", "kind": "choice",
-             "choices": cv_schema.DIRECT_INDIRECT_CHOICES, "allow_empty": True},
-            {"key": "contract_type", "label": "Type of contract", "kind": "text"},
+            _pick("contract_permanency", "Permanent/Temporary contract",
+                  cv_schema.CONTRACT_PERMANENCY_CHOICES),
+            _pick("direct_indirect", "Direct/Indirect",
+                  cv_schema.DIRECT_INDIRECT_CHOICES),
+            _pick("contract_type", "Type of contract",
+                  _codes(cv_schema.CODE_TYPE_CONTRACT_TYPE)),
             {"key": "contract_start_date",
              "label": "Starting date of contract (dd/mm/yyyy)", "kind": "text"},
             {"key": "contract_end_date",

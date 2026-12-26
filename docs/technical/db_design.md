@@ -571,7 +571,7 @@ CREATE VIRTUAL TABLE candidates_fts USING fts5(
 
 ## B — Danh mục dùng chung
 
-Nạp sẵn từ `Code.xlsx` qua `SEED_DATA`, chạy một lần cho mỗi file `.db`.
+Nạp sẵn từ `Code.xlsx` qua `SEED_DATA`, mỗi `version` của một khối chạy một lần cho mỗi file `.db`. Tăng `version` thì nạp lại cả những dòng người dùng đã xóa.
 
 ### `departments` — Phòng ban
 
@@ -579,7 +579,7 @@ Nạp sẵn từ `Code.xlsx` qua `SEED_DATA`, chạy một lần cho mỗi file 
 |---|---|---|
 | `department_id` | INTEGER **PK** | |
 | `department_name` | VARCHAR | Tên đầy đủ (tiếng Anh). |
-| `department_name_vn` | VARCHAR | Tên tiếng Việt — in cạnh tên tiếng Anh trên **quyết định thôi việc** (văn bản song ngữ): *"Bộ phận/Department: Sản xuất / Production"*. Nạp sẵn từ sheet *Code* của file **Quick update resignation** (cặp cột Dept-EN × Dept-VN), khớp theo `department_name`. Riêng *Global Operations* không có trong sheet đó nên **để trống** — điền ở Master Data → Departments. |
+| `department_name_vn` | VARCHAR | Tên tiếng Việt — in cạnh tên tiếng Anh trên **quyết định thôi việc** (văn bản song ngữ): *"Bộ phận/Department: Sản xuất / Production"*. Nạp sẵn từ sheet *Code* của file **Quick update resignation** (cặp cột Dept-EN × Dept-VN), khớp theo `department_name`. Riêng *Global Operations* và *Global Material Management* không có trong sheet đó nên **để trống** — điền ở Master Data → Departments. |
 | `short_name` | VARCHAR | Mã viết tắt (FIN, IT, R&D) — khớp cột *Department (short)* khi import nhân viên. |
 | `manager_name` | VARCHAR | |
 | `description` | TEXT | |
@@ -620,14 +620,25 @@ lần, nên thêm một danh mục mới về sau chỉ cần thêm một `type`
 | `sort_order` | INT | Nhỏ hơn hiện trước. |
 | `description` | TEXT | |
 
-Ba `type` hiện có, đều lấy từ sheet *Code* của file HC và đều gác cổng cho một
-cột của `employees` khi import:
+Mỗi `type` là danh sách của một ô chọn trên form nhân viên. Ba `type` đầu còn
+chặn cột tương ứng khi *Bulk Import*:
 
-| `type` | Cột Excel | Cột `employees` |
-|---|---|---|
-| `Qualification` | Qualification | `qualification` |
-| `Qualification (VN)` | Qualification (Việt Nam) | `qualification_vn` |
-| `ID issued place` | Issued Place | `id_issued_place` |
+| `type` | Cột Excel | Cột `employees` | Chặn khi import |
+|---|---|---|---|
+| `Qualification` | Qualification | `qualification` | ✔ |
+| `Qualification (VN)` | Qualification (Việt Nam) | `qualification_vn` | ✔ |
+| `ID issued place` | Issued Place | `id_issued_place` | ✔ |
+| `Religion` | Religion | `religion` | |
+| `Relationship` | Relationship | `emergency_contact_relationship` | |
+| `City` | City (address) | `city` | |
+| `Education level` | Education Level | `education` | |
+| `Job title` | Job Title (Description) | `job_title` | |
+| `Production line` | Production Line (Internal) | `production_line` | |
+| `By group` | BY GROUP | `by_group` | |
+| `Working hour/week` | Working hour/week | `working_hours_per_week` | |
+| `Type of contract` | Type of contract | `contract_type` | |
+| `Type of labor` | Type of labor | `labor_type` | |
+| `Smart working` | Eligible -Smart Working Policy Eligible | `smart_working_eligible` | |
 
 Màn hình **Master Data → Code lists**: một ô chọn phía trên quyết định đang
 xem/sửa danh mục nào.
@@ -830,7 +841,7 @@ Trạng thái làm việc **suy ra** từ `termination_date`: có ngày = đã n
 | Cột | Kiểu | Excel |
 |---|---|---|
 | `date_of_employment` · `seniority_date` | DATE | Date of Employment |
-| `contract_permanency` | VARCHAR | `Permanent` · `Temporary` |
+| `contract_permanency` | VARCHAR | `Permanent` · `Fixed Term` · `Expat` |
 | `direct_indirect` | VARCHAR | `Direct` · `Indirect` |
 | `contract_type` | VARCHAR | Type of contract |
 | `contract_start_date` · `contract_end_date` | DATE | |
@@ -1066,7 +1077,7 @@ Vòng đời bình thường: `Pending` → `Sending` → `Sent`.
 | `courses.course_type` | `0` inhouse · `1` external · `2` funded |
 | `course_employees.status` | `Not started` · `Completed` |
 
-Ba cột dưới đây **không** nằm ở đây: giá trị hợp lệ của chúng là **dữ liệu**,
+Các cột dưới đây **không** nằm ở đây: giá trị hợp lệ của chúng là **dữ liệu**,
 người dùng tự thêm/bớt trên UI, xem `code_lists` và `functions` ở mục B.
 
 | Cột | Danh mục | Sửa ở |
@@ -1074,6 +1085,7 @@ người dùng tự thêm/bớt trên UI, xem `code_lists` và `functions` ở m
 | `employees.qualification` | `code_lists` type `Qualification` | Master Data → Code lists |
 | `employees.qualification_vn` | `code_lists` type `Qualification (VN)` | Master Data → Code lists |
 | `employees.id_issued_place` | `code_lists` type `ID issued place` | Master Data → Code lists |
+| 11 cột còn lại ở bảng [`code_lists`](#code_lists--danh-mục-một-cột) | `code_lists` type tương ứng | Master Data → Code lists |
 | `employees.sub_function` | `functions` | Master Data → Departments (ô *Functions*) |
 
 ---
@@ -1104,3 +1116,4 @@ Ba quy tắc bắt buộc:
 | `0007_birthday_email_queue` | `birthday_emails` *(mới)* | **Thêm** hàng chờ mail chúc mừng sinh nhật + unique `(employee_id, due_date)` và index `(status, due_date)`. Lịch gửi chuyển từ Outlook (`DeferredDeliveryTime`, mail nằm Outbox tới đúng ngày) sang **app tự giữ**: cách cũ chỉ chạy khi tài khoản gửi đã đăng nhập trong Outlook, còn gửi từ **hộp thư dùng chung** (chỉ được IT share) thì Outlook bỏ qua giờ hẹn và gửi ngay — cả tháng nhận mail cùng lúc. Không mất dữ liệu (bảng mới). Kèm theo: setting `birthday_send_time` **bị bỏ** (không còn giờ hẹn), thêm `birthday_subject` + `birthday_catchup_days`. |
 | `0008_department_name_vn` | `departments` | **Thêm** `department_name_vn` (tên phòng ban tiếng Việt) — **quyết định thôi việc** là văn bản song ngữ nên dòng *Bộ phận/Department* cần cả hai thứ tiếng. Là một **cột** chứ không phải bảng dịch riêng: mỗi phòng ban có đúng một tên tiếng Việt, tách bảng chỉ để nối lại ngay. Lượt này **nạp luôn dữ liệu** cho 19/20 phòng ban (sheet *Code* của file *Quick update resignation*, khớp theo `department_name`); *Global Operations* không có trong sheet đó nên để trống. Phải UPDATE ở đây chứ không chỉ sửa `SEED_DATA`: khối seed bỏ qua bản ghi **đã tồn tại**, mà máy nào cũng có sẵn 20 phòng ban từ lượt seed `v1` — `SEED_DATA["departments"]` lên `version: 2` là để máy **cài mới** có tên tiếng Việt ngay từ đầu. Điều kiện *"đang trống"* giữ lại tên người dùng tự sửa trước đó. Không mất dữ liệu. |
 | `0009_users_and_audit_columns` | `users` *(mới)* · *(mọi bảng nghiệp vụ)* | **Thêm** bảng `users` (+ unique `windows_login`) và hai cột `created_by` / `updated_by` cho **mọi bảng nghiệp vụ** — xem [Dấu vết ai tạo / ai sửa](#dấu-vết-ai-tạo--ai-sửa). Lý do: file `.db` sắp được copy qua lại giữa hai máy nên phải biết dòng nào của ai. Hai bảng chỉ-ghi-thêm (`candidate_evaluations`, `candidate_activities`) chỉ nhận `created_by` vì chúng cũng không có `updated_at`. `users` **không** có hai cột đó (nó là đích của dấu vết), `app_meta` và bảng ảo FTS cũng không (hạ tầng). Không mất dữ liệu; dòng đã có từ trước được gán cho chính người chạy lượt này (`_backfill_audit()` — xem mục đã dẫn). |
+| `0010_hr_code_sheet` | `levels` · `departments` · `functions` · `cost_centers` · `code_lists` · `employees` | **Chỉ sửa dữ liệu**, khớp danh mục với sheet *Code* của HR. Đổi tên giữ nguyên id: *Lead Operator* → *Operator Lead*, *Assistant Manager* → *Asisstant Manager* (đúng cách viết của file), *Global Supply Quality* → *Global Supplier Quality*, *Human Resource & Administration* → *Human Resource*, *Sales SEA* → *Sale*, *Cục cản sát* → *Cục cảnh sát* (cả `employees.id_issued_place`); tên mới đã có sẵn thì bỏ qua. Thêm nếu chưa có: level *Shift Controller*, *Assistant Engineer*; cost center `VN7041`; phòng ban *Global Material Management*; function *PD-Audit*, *OE VN*. DB mới lấy các giá trị này từ `SEED_DATA`. 11 `type` mới của `code_lists` do seed `code_lists` version 2 nạp. |

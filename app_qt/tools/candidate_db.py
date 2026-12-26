@@ -636,8 +636,9 @@ def _master_specs():
                 {"key": "value", "label": "Value (*)", "kind": "text",
                  "required": True,
                  "hint": "Type it exactly as it appears in the employee Excel "
-                         "file — Bulk Import rejects any cell that doesn't "
-                         "match one of these values."},
+                         "file. For Qualification, Qualification (VN) and ID "
+                         "issued place, Bulk Import rejects any cell that "
+                         "doesn't match one of these values."},
                 {"key": "sort_order", "label": "Display order (smaller = higher)",
                  "kind": "int"},
                 {"key": "description", "label": "Description",
@@ -784,8 +785,9 @@ class CostCenterTool(_MasterPageTool):
 
 class CodeListTool(_MasterPageTool):
     name = "Code lists"
-    description = ("Plain value lists taken from the HC file: Qualification, "
-                   "Qualification (VN), ID issued place — pick a list at the top.")
+    description = ("Value lists behind the Employee form: Qualification, Religion, "
+                   "City, Job title, Production line, Type of contract… — pick a "
+                   "list at the top.")
     icon = "🔠"
     order = 18
     spec_key = "code_list"

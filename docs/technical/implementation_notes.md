@@ -57,7 +57,7 @@ Trong subquery, cột của truy vấn ngoài dùng được ở `WHERE` nhưng 
 
 ## Ô chọn gõ được (`SearchableComboBox`)
 
-[widgets.py](../../app_qt/widgets.py) — dùng cho ô *Position* (`FilterSelect(searchable=True)`, form `"searchable": True`, `PositionCombo`) và ô người phỏng vấn.
+[widgets.py](../../app_qt/widgets.py) — dùng cho ô *Position* (`FilterSelect(searchable=True)`, form `"searchable": True`, `PositionCombo`), các ô có danh mục của form nhân viên và ô người phỏng vấn.
 
 - Combo gõ được có `currentText()` = **chữ đang gõ**, và `setCurrentText()` chỉ đổi chữ, không đổi mục. Đọc giá trị theo `itemText(currentIndex())`, chọn sẵn bằng `setCurrentIndex`.
 - "Lựa chọn trước đó" (mốc quay về khi gõ không khớp) cập nhật qua `currentIndexChanged`. Đổi danh sách/lựa chọn mà chặn signal thì phải gọi `remember_current()`.

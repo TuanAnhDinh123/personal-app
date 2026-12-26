@@ -17,6 +17,10 @@ Kết quả trả về là dict THEO ĐÚNG TÊN CỘT của bảng `employees` 
 hơn bảng `employees` (kinh nghiệm làm việc, tình trạng sức khỏe, lương mong
 đợi…) — những phần KHÔNG có cột tương ứng trong DB thì bỏ qua, không lưu.
 
+Trường có DANH MỤC (`_CATALOG_FIELDS`) chỉ nhận giá trị trong danh mục do UI
+truyền vào (module này không đọc DB). AI trả hai giá trị cho mỗi trường — mục nó
+chọn và nguyên văn trong đơn — rồi `_resolve_catalogs` kiểm lại cả hai.
+
 Gọi API chỉ bằng thư viện chuẩn (urllib) — thống nhất với app.core.ai_cv_scan.
 Cần API key Gemini (màn hình Settings) + kết nối mạng; đọc .xlsx cần openpyxl,
 đọc .pdf cần PyMuPDF.
@@ -27,6 +31,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 
@@ -60,12 +65,9 @@ _FIELDS = {
     "code":              "Employee code / local code, only if the form already has one",
     "global_code":       "Global employee code, only if the form already has one",
     "full_name":         "Full name of the applicant",
-    "gender":            "Male or Female (form may say NAM / NỮ)",
     "date_of_birth":     "Date of birth, dd/mm/yyyy",
     "place_of_birth":    "Place of birth",
     "nationality":       "Nationality",
-    "religion":          "Religion",
-    "marital_status":    "One of: Single, Married, Divorced, Widowed",
     "spouse_name":       "Name of the spouse, taken from the family members table "
                          "(relation wife/husband — vợ/chồng). Empty if none",
     "children_count":    "Number of children, digits only",
@@ -80,28 +82,45 @@ _FIELDS = {
                          "emergency — never put their phone number here",
     "emergency_contact_phone": "Phone number of that emergency contact, "
                          'several numbers separated by "; "',
-    "emergency_contact_relationship":
-                         "Relationship of that emergency contact to the applicant",
-    "education":         "Highest education level, e.g. University, College, "
-                         "High school. Leave empty unless it is clear",
     "school_name":       "School / university of the highest qualification",
     "major":             "Major of that highest qualification",
     "graduation_year":   "Graduation year of that qualification, yyyy",
     "id_no":             "ID card number (CMND/CCCD)",
     "id_issued_date":    "Issue date of the ID card, dd/mm/yyyy",
-    "id_issued_place":   "Issue place of the ID card",
     "bank_account_no":   "Bank account number, if the check list page has one",
     "bank_address":      "Bank name / branch, if the check list page has one",
     "tax_code":          "Personal tax code, if the check list page has one",
     "dependants":        "Number of tax dependants (số người phụ thuộc), digits only",
     "insurance_book_no": "Social insurance book number (số sổ BHXH)",
+}
+
+# Trường có danh mục. AI trả `<field>` (mục chọn trong danh mục) và
+# `<field>_text` (nguyên văn trong đơn).
+_CATALOG_FIELDS = {
+    "gender":            "Gender (form may say NAM / NỮ)",
+    "marital_status":    "Marital status",
+    "religion":          "Religion",
+    "emergency_contact_relationship":
+                         "Relationship of the emergency contact to the applicant",
+    "qualification":     "Highest education level the applicant completed",
+    "id_issued_place":   "Issue place of the ID card",
     "job_title":         "Position applied for (vị trí dự tuyển)",
+    "city":              "Province or city of the permanent address",
+}
+
+_SCHEMA_FIELDS = {
+    **_FIELDS,
+    **{k: f"{v}: the matching allowed value, or empty"
+       for k, v in _CATALOG_FIELDS.items()},
+    **{f"{k}_text": f"{v}: exactly as written in the form"
+       for k, v in _CATALOG_FIELDS.items()},
 }
 
 _RESPONSE_SCHEMA = {
     "type": "OBJECT",
-    "properties": {k: {"type": "STRING", "description": v} for k, v in _FIELDS.items()},
-    "required": list(_FIELDS),
+    "properties": {k: {"type": "STRING", "description": v}
+                   for k, v in _SCHEMA_FIELDS.items()},
+    "required": list(_SCHEMA_FIELDS),
 }
 
 _PROMPT = (
@@ -121,6 +140,28 @@ _PROMPT = (
     "- Ignore everything that is not in the schema (work experience, salary, "
     "health record, references, declarations…).\n"
     "Return only the JSON object matching the given schema."
+)
+
+# Kèm danh mục ở cuối (xem `_catalog_prompt`).
+_CATALOG_RULES = (
+    "\n\nSome fields accept only values from a fixed list. For each of them "
+    "return two values:\n"
+    "- <field>: the one allowed value that means the same as the form's answer, "
+    "copied exactly from the list. Return an empty string when no value clearly "
+    "matches or you are not sure.\n"
+    "- <field>_text: the applicant's answer exactly as written, not translated. "
+    "For a ticked box, the label of that box. Empty if the form has no answer.\n"
+    "Notes:\n"
+    '- religion: a stated religion that is not in the list is "Others"; an answer '
+    'saying the applicant has no religion is "None"; no answer is empty.\n'
+    "- city: take it from the permanent address only; city_text is the "
+    "province/city part of that address. The list uses the province names from "
+    "BEFORE the July 2025 mergers, without diacritics. An address with only "
+    "ward/commune and province (no district) uses the NEW names, and a new "
+    "province can cover several old ones (e.g. the new An Giang includes the old "
+    "Kien Giang). In that case return the old province only if the address makes "
+    "it certain, otherwise an empty string.\n"
+    "Allowed values:\n"
 )
 
 _XLSX_NOTE = (
@@ -211,19 +252,84 @@ def workbook_to_text(path: str) -> str:
 
 
 # ─────────────────────────── chuẩn hóa kết quả AI ────────────────────────
-_GENDER_MAP = {
-    "nam": "Male", "male": "Male", "m": "Male", "man": "Male",
-    "nữ": "Female", "nu": "Female", "female": "Female", "f": "Female",
-    "woman": "Female",
+def _key(text) -> str:
+    """Khóa so khớp với danh mục: bỏ khác biệt hoa/thường, khoảng trắng và dấu
+    chấm cuối. GIỮ dấu tiếng Việt ("ba" là cha, "bà" thì không)."""
+    s = unicodedata.normalize("NFC", str(text or "")).casefold()
+    return "".join(s.split()).rstrip(".")
+
+
+def _aliases(groups: dict) -> dict:
+    """{giá trị chuẩn: "cách viết | cách viết"} → {khóa so khớp: giá trị chuẩn}."""
+    return {_key(word): value for value, words in groups.items()
+            for word in words.split("|")}
+
+
+# Cách viết CHẮC CHẮN chỉ có một nghĩa → tự đổi, không phụ thuộc AI. Giá trị đích
+# vẫn phải có trong danh mục thì mới dùng (xem `_resolve_catalogs`).
+_RELIGION_NONE = "None"
+_RELIGION_OTHERS = "Others"
+_ALIASES = {
+    "gender": _aliases({
+        "Male": "nam | m | man", "Female": "nữ | nu | f | woman"}),
+    "marital_status": _aliases({
+        "Single": "độc thân | doc than",
+        "Married": "có gia đình | co gia dinh | đã kết hôn | da ket hon",
+        "Divorced": "ly dị | ly di | ly hôn", "Widowed": "góa | goa"}),
+    "religion": _aliases({
+        _RELIGION_NONE: "không | khong | không có | no | n/a | không tôn giáo",
+        "Catholicism": "thiên chúa | thiên chúa giáo | công giáo | đạo thiên chúa "
+                       "| catholic",
+        "Buddhism": "phật | phật giáo | đạo phật | buddhist",
+        "Caodaism": "cao đài | đạo cao đài",
+        "Christianity": "tin lành | đạo tin lành | christian"}),
+    "emergency_contact_relationship": _aliases({
+        "Vợ chồng/ Spouse": "vợ | chồng | vợ chồng | wife | husband | spouse",
+        "Anh chị em/ Sibling": "anh | chị | em | anh trai | chị gái | em trai "
+                               "| em gái | anh ruột | chị ruột | em ruột | brother "
+                               "| sister | sibling",
+        "Ba mẹ/ Parent": "cha | ba | bố | mẹ | má | cha ruột | ba ruột | bố ruột "
+                         "| mẹ ruột | cha mẹ | ba mẹ | bố mẹ | father | mother "
+                         "| parent",
+        "Con cái/ Child": "con | con trai | con gái | son | daughter | child"}),
+    "qualification": _aliases({
+        "PhD": "tiến sĩ | doctorate",
+        "Master": "thạc sĩ | cao học | master's degree",
+        "University": "đại học | bachelor | bachelor's degree | cử nhân | kỹ sư",
+        "College": "cao đẳng",
+        "Vocational Training": "trung cấp | trung cấp nghề",
+        "High School": "thpt | trung học phổ thông | cấp 3 | 12/12",
+        "Secondary school": "thcs | trung học cơ sở | cấp 2 | 9/12"}),
 }
 
-_MARITAL_MAP = {
-    "single": "Single", "độc thân": "Single", "doc than": "Single",
-    "married": "Married", "có gia đình": "Married", "co gia dinh": "Married",
-    "đã kết hôn": "Married", "da ket hon": "Married",
-    "divorced": "Divorced", "ly dị": "Divorced", "ly di": "Divorced",
-    "widowed": "Widowed", "góa": "Widowed", "goa": "Widowed",
+# Bậc học cao nhất → (Qualification (VN), Education level).
+_QUALIFICATION_DERIVED = {
+    "PhD":                 ("Tiến sĩ", "PhD"),
+    "Master":              ("Thạc sĩ", "Master's Degree"),
+    "University":          ("Đại Học", "Bachelor's Degree"),
+    "College":             ("Cao đẳng", "College"),
+    "Vocational Training": ("Trung cấp", "Diploma"),
+    "High School":         ("THPT", "High School"),
+    "Secondary school":    ("THCS", "Secondary School"),
 }
+
+# Tỉnh sau sáp nhập (7/2025) → các tỉnh cũ khác tên đã nhập vào. Dùng để bắt lỗi
+# AI chọn một tỉnh không liên quan tới tỉnh ghi trong đơn.
+_MERGED_PROVINCES = {
+    "Tuyen Quang": ("Ha Giang",), "Lao Cai": ("Yen Bai",),
+    "Thai Nguyen": ("Bac Kan",), "Phu Tho": ("Vinh Phuc", "Hoa Binh"),
+    "Bac Ninh": ("Bac Giang",), "Hung Yen": ("Thai Binh",),
+    "Hai Phong": ("Hai Duong",), "Ninh Binh": ("Ha Nam", "Nam Dinh"),
+    "Quang Tri": ("Quang Binh",), "Da Nang": ("Quang Nam",),
+    "Quang Ngai": ("Kon Tum",), "Gia Lai": ("Binh Dinh",),
+    "Khanh Hoa": ("Ninh Thuan",), "Lam Dong": ("Dak Nong", "Binh Thuan"),
+    "Dak Lak": ("Phu Yen",), "Ho Chi Minh": ("Binh Duong", "Ba Ria Vung Tau"),
+    "Dong Nai": ("Binh Phuoc",), "Tay Ninh": ("Long An",),
+    "Can Tho": ("Soc Trang", "Hau Giang"), "Vinh Long": ("Ben Tre", "Tra Vinh"),
+    "Dong Thap": ("Tien Giang",), "Ca Mau": ("Bac Lieu",),
+    "An Giang": ("Kien Giang",),
+}
+_PROVINCE_PREFIX_RE = re.compile(r"^(tinh|thanh pho|tp)\b[\s.]*")
 
 # Ngày trong đơn có thể viết nhiều kiểu (nhân viên tự gõ / AI đọc từ chữ viết
 # tay) — thử lần lượt các dạng này rồi chuẩn hóa hết về dd/mm/yyyy.
@@ -285,19 +391,79 @@ def normalize_name(name: str) -> str:
     return " ".join(w[:1].upper() + w[1:].lower() for w in name.split())
 
 
-def _clean(data: dict) -> dict:
-    """Kết quả thô của AI → dict đúng cột bảng `employees` để ghi thẳng vào DB.
+def _match(value, options) -> str:
+    """Mục của danh mục khớp với `value`, theo ĐÚNG cách viết của danh mục."""
+    key = _key(value)
+    return next((o for o in options if _key(o) == key), "") if key else ""
 
-    Bỏ field rỗng, chuẩn hóa ngày · số điện thoại · giới tính · tình trạng hôn
-    nhân, đổi số sang int, tách họ tên và suy ra `marriage_status` (Y/N) từ
-    tình trạng hôn nhân. Giá trị không khớp danh mục cho sẵn (vd "Separated")
-    được BỎ TRỐNG để HR tự chọn ở form xem lại, tránh ghi vào DB một nhãn lạ.
+
+def _province_key(text) -> str:
+    """Tên tỉnh bỏ dấu và bỏ tiền tố "Tỉnh"/"TP" — danh mục City viết không dấu."""
+    s = unicodedata.normalize("NFD", str(text).replace("đ", "d").replace("Đ", "D"))
+    s = "".join(c for c in s if unicodedata.category(c) != "Mn").lower().strip()
+    return _key(_PROVINCE_PREFIX_RE.sub("", s))
+
+
+def _province_conflict(pick: str, text: str, options) -> bool:
+    """Đơn ghi rõ một tỉnh mà AI chọn tỉnh KHÁC, và hai tỉnh không sáp nhập?"""
+    written = next((o for o in options if _province_key(o) == _province_key(text)), "")
+    return bool(written) and pick != written and pick not in _MERGED_PROVINCES.get(
+        written, ())
+
+
+def _resolve_catalogs(data: dict, catalogs: dict) -> tuple[dict, dict]:
+    """Kiểm lại các trường có danh mục → (giá trị hợp lệ, nguyên văn không khớp).
+
+    Tin nguyên văn trong đơn trước, lựa chọn của AI sau: chữ trong đơn trùng một
+    mục (hoặc một cách viết quen thuộc) thì lấy luôn; không thì mới dùng mục AI
+    chọn, và mục đó phải có thật trong danh mục.
+    """
+    rec, form_says = {}, {}
+    for field in _CATALOG_FIELDS:
+        options = catalogs.get(field) or []
+        text = " ".join(str(data.get(f"{field}_text") or "").split())
+        value = _match(data.get(field), options)
+        if field == "city":
+            # Riêng tỉnh không lấy theo nguyên văn: "An Giang" trong địa chỉ mới
+            # có thể là Kiên Giang cũ, AI để trống nghĩa là không chắc.
+            if value and _province_conflict(value, text, options):
+                value = ""
+        else:
+            alias = _ALIASES.get(field, {}).get(_key(text), "")
+            value = _match(text, options) or _match(alias, options) or value
+        if field == "religion" and text and (
+                not value or (value == _RELIGION_NONE and not (
+                    _match(text, [value]) or alias == _RELIGION_NONE))):
+            # Có ghi tôn giáo nhưng ngoài danh mục.
+            value = _match(_RELIGION_OTHERS, options)
+        if value:
+            rec[field] = value
+        elif text:
+            form_says[field] = text
+
+    derived = _QUALIFICATION_DERIVED.get(rec.get("qualification"))
+    if derived:
+        for field, value in zip(("qualification_vn", "education"), derived):
+            value = _match(value, catalogs.get(field) or [])
+            if value:
+                rec[field] = value
+    return rec, form_says
+
+
+def _clean(data: dict, catalogs: dict) -> tuple[dict, dict]:
+    """Kết quả thô của AI → (dict đúng cột bảng `employees`, nguyên văn các ô
+    không khớp danh mục — chỉ để hiển thị, xem `_resolve_catalogs`).
+
+    Bỏ field rỗng, chuẩn hóa ngày · số điện thoại, đổi số sang int, tách họ tên
+    và suy ra `marriage_status` (Y/N) từ tình trạng hôn nhân.
     """
     rec = {}
     for key in _FIELDS:
         value = " ".join(str(data.get(key) or "").split())
         if value:
             rec[key] = value
+    picked, form_says = _resolve_catalogs(data, catalogs)
+    rec.update(picked)
 
     for key in _DATE_FIELDS:
         if key in rec:
@@ -305,13 +471,9 @@ def _clean(data: dict) -> dict:
     for key in _PHONE_FIELDS:
         if key in rec:
             rec[key] = _normalize_phones(rec[key])
-    if "gender" in rec:
-        rec["gender"] = _GENDER_MAP.get(rec["gender"].lower(), "")
+    # Cột "Marriage status (Yes)" trong file HC chỉ là Y/N — suy từ trạng thái.
     if "marital_status" in rec:
-        rec["marital_status"] = _MARITAL_MAP.get(rec["marital_status"].lower(), "")
-        # Cột "Marriage status (Yes)" trong file HC chỉ là Y/N — suy từ trạng thái.
-        if rec["marital_status"]:
-            rec["marriage_status"] = "Y" if rec["marital_status"] == "Married" else "N"
+        rec["marriage_status"] = "Y" if rec["marital_status"] == "Married" else "N"
     for key in _INT_FIELDS:
         if key in rec:
             m = _DIGITS_RE.search(rec[key])
@@ -324,18 +486,26 @@ def _clean(data: dict) -> dict:
         rec["full_name"] = normalize_name(rec["full_name"])
         rec.update(_split_name(rec["full_name"]))
 
-    return {k: v for k, v in rec.items() if v not in (None, "")}
+    return {k: v for k, v in rec.items() if v not in (None, "")}, form_says
 
 
 # ───────────────────────────── gọi Gemini ────────────────────────────────
-def _build_parts(path: str) -> list:
+def _catalog_prompt(catalogs: dict) -> str:
+    """Quy tắc + danh mục của từng trường, ghép vào sau prompt chính."""
+    return _CATALOG_RULES + "\n".join(
+        f"- {field}: " + " | ".join(catalogs.get(field) or [])
+        for field in _CATALOG_FIELDS)
+
+
+def _build_parts(path: str, catalogs: dict) -> list:
     """Dựng phần 'parts' của request theo loại file (Excel → text, PDF → ảnh)."""
+    prompt = _PROMPT + _catalog_prompt(catalogs)
     ext = os.path.splitext(path)[1].lower()
     if ext in (".xlsx", ".xlsm"):
         dump = workbook_to_text(path)
         if not dump.strip():
             raise RuntimeError("The Excel form is empty.")
-        return [{"text": _PROMPT + _XLSX_NOTE + dump}]
+        return [{"text": prompt + _XLSX_NOTE + dump}]
     if ext == ".pdf":
         with open(path, "rb") as fh:
             pages = render_pages(fh.read(), "application/pdf", dpi=_RENDER_DPI)
@@ -347,7 +517,7 @@ def _build_parts(path: str) -> list:
             raise RuntimeError(
                 f"This PDF is too large to send ({len(pages)} pages). "
                 "Please scan one application form per file.")
-        parts = [{"text": _PROMPT + f"\n\nThe form is attached as {len(pages)} "
+        parts = [{"text": prompt + f"\n\nThe form is attached as {len(pages)} "
                                     "scanned page images, in order."}]
         parts += [{"inline_data": {"mime_type": mime,
                                    "data": base64.b64encode(img).decode("ascii")}}
@@ -369,9 +539,15 @@ def _interruptible_sleep(seconds: float, should_cancel=None) -> None:
         remaining -= chunk
 
 
-def extract(api_key: str, model: str, path: str, timeout: int = 240,
-            on_retry=None, should_cancel=None) -> dict:
-    """Đọc 1 đơn dự tuyển (.xlsx/.xlsm/.pdf) → dict cột bảng `employees`.
+def extract(api_key: str, model: str, path: str, catalogs: dict,
+            timeout: int = 240, on_retry=None,
+            should_cancel=None) -> tuple[dict, dict]:
+    """Đọc 1 đơn dự tuyển (.xlsx/.xlsm/.pdf) → (rec, form_says).
+
+    `rec` là dict cột bảng `employees`. `form_says` = {field: nguyên văn} của các
+    ô đơn có ghi nhưng không khớp danh mục — để hiển thị, KHÔNG lưu DB.
+    `catalogs` = {field: list giá trị hợp lệ} cho `_CATALOG_FIELDS` cùng hai cột
+    suy ra `qualification_vn` · `education`; danh mục thiếu thì trường để trống.
 
     Tự thử lại khi lỗi tạm thời (429/5xx, mất mạng) với thời gian chờ tăng dần;
     `on_retry(attempt, wait, reason)` (nếu có) được gọi trước mỗi lần chờ.
@@ -381,14 +557,14 @@ def extract(api_key: str, model: str, path: str, timeout: int = 240,
     api_key = (api_key or "").strip()
     if not api_key:
         raise ValueError("No API key — please enter your Gemini API key in Settings.")
-    parts = _build_parts(path)
+    parts = _build_parts(path, catalogs)
 
     last_error = ""
     for attempt in range(1, _MAX_RETRIES + 1):
         if should_cancel and should_cancel():
             raise Cancelled()
         try:
-            return _clean(_extract_once(api_key, model, parts, timeout))
+            return _clean(_extract_once(api_key, model, parts, timeout), catalogs)
         except TransientError as exc:
             last_error = str(exc)
             if attempt == _MAX_RETRIES:
