@@ -2801,28 +2801,46 @@ def insert_employee(data: dict) -> int:
     return _insert("employees", EMPLOYEE_FIELDS, data)
 
 
+def insert_employees(records) -> None:
+    """Thêm nhiều nhân viên trong MỘT transaction: lỗi giữa chừng thì không
+    dòng nào được ghi."""
+    if not records:
+        return
+    with get_connection() as conn:
+        for data in records:
+            _insert_conn(conn, "employees", EMPLOYEE_FIELDS, data)
+
+
+def link_employee_codes(pairs) -> set:
+    """Cấp mã NV cho người CHƯA CÓ mã, trong một transaction.
+
+    `pairs` = [(employee_id, mã)]. Trả về tập employee_id ghi được: người đã có
+    mã, hoặc mã đã thuộc về người khác, thì câu UPDATE không khớp dòng nào.
+    """
+    done = set()
+    if not pairs:
+        return done
+    with get_connection() as conn:
+        by, by_params = _audit_update(conn, "employees")
+        for employee_id, code in pairs:
+            cur = conn.execute(
+                "UPDATE employees SET code = ?, "
+                f"updated_at = datetime('now', 'localtime'){by} "
+                "WHERE employee_id = ? AND COALESCE(TRIM(code), '') = '' "
+                "AND NOT EXISTS (SELECT 1 FROM employees "
+                "WHERE UPPER(TRIM(code)) = UPPER(TRIM(?)))",
+                [code, *by_params, employee_id, code])
+            if cur.rowcount == 1:
+                done.add(employee_id)
+    return done
+
+
 def update_employee(employee_id, data: dict) -> None:
     _update("employees", EMPLOYEE_FIELDS, employee_id, data)
 
 
 def delete_employee(employee_id) -> None:
     _delete("employees", employee_id)
-
-
-def find_employees_by_codes(codes):
-    """Tìm nhân viên ĐÃ CÓ trong DB theo mã NV (`code`) — dùng để phát hiện
-    trùng khi import Excel. Khớp không phân biệt hoa/thường + bỏ khoảng trắng
-    thừa. Trả về [] nếu `codes` rỗng.
-    """
-    norm_codes = {c.strip().upper() for c in (codes or []) if c and c.strip()}
-    if not norm_codes:
-        return []
-    ph = ", ".join("?" for _ in norm_codes)
-    with get_connection() as conn:
-        return conn.execute(
-            "SELECT employee_id, code, full_name FROM employees "
-            f"WHERE UPPER(TRIM(code)) IN ({ph})",
-            list(norm_codes)).fetchall()
 
 
 def find_employees_by_identity(code=None, id_no=None, full_name=None):

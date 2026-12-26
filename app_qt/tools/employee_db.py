@@ -12,7 +12,7 @@ from typing import NamedTuple
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import (
     QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu,
-    QVBoxLayout, QWidget,
+    QTextEdit, QVBoxLayout, QWidget,
 )
 
 from app.core import (
@@ -114,26 +114,27 @@ def _pick_sheet(wb):
     File HC thật có cả chục sheet (Code, Termination, Draft, print…) và sheet
     đang mở lúc lưu file mới là sheet "active" — file mẫu nhận được active là
     sheet `Code`, import thẳng vào đó thì nuốt nhầm bảng danh mục. Nên:
-      1) ưu tiên sheet có tên chứa "personnel data" (tên có thể thừa dấu cách).
-         File còn giữ bản backup ẨN cùng kiểu tên, đứng trước bản đang dùng →
-         nhiều sheet khớp thì chọn sheet đang hiện, rồi tên không có "backup",
-         rồi mới theo thứ tự trong file,
-      2) không có thì chấm điểm từng sheet theo số cột khớp tên cột đã biết,
-         sheet đang hiện được xét trước sheet ẩn,
-      3) vẫn không sheet nào đạt → quay về sheet active như trước.
+      1) chỉ xét sheet ĐANG HIỆN: ưu tiên tên chứa "personnel data" (tên có thể
+         thừa dấu cách; nhiều sheet khớp thì tên không có "backup" trước), không
+         có thì lấy sheet nhiều cột khớp tên cột đã biết nhất,
+      2) không sheet hiện nào phù hợp mới xét sheet ẨN, theo cùng cách — file HC
+         có bản backup ẩn cùng kiểu tên đứng trước bản đang dùng,
+      3) vẫn không sheet nào đạt → quay về sheet active.
     """
     def hidden(ws):
         return ws.sheet_state != "visible"
 
-    named = [ws for ws in wb.worksheets if "personnel data" in _norm(ws.title)]
-    if named:
-        ws = min(named, key=lambda w: (hidden(w), "backup" in _norm(w.title)))
-        return ws, _find_header_row(ws)
-    scored = [(ws, *_scan_header(ws)) for ws in wb.worksheets]
-    scored = [c for c in scored if c[2] >= _HEADER_MIN_MATCHES]
-    if scored:
-        ws, row, _score = min(scored, key=lambda c: (hidden(c[0]), -c[2]))
-        return ws, row
+    for state in (False, True):
+        sheets = [ws for ws in wb.worksheets if hidden(ws) is state]
+        named = [ws for ws in sheets if "personnel data" in _norm(ws.title)]
+        if named:
+            ws = min(named, key=lambda w: "backup" in _norm(w.title))
+            return ws, _find_header_row(ws)
+        scored = [(ws, *_scan_header(ws)) for ws in sheets]
+        scored = [c for c in scored if c[2] >= _HEADER_MIN_MATCHES]
+        if scored:
+            ws, row, _score = max(scored, key=lambda c: c[2])
+            return ws, row
     return wb.active, _find_header_row(wb.active)
 
 
@@ -405,11 +406,13 @@ class _HeaderInfo(NamedTuple):
     unknown – tiêu đề bị bỏ qua: không nhận diện được, hoặc nằm ngoài bảng
               chính (báo lại cho người dùng).
     issues  – chỗ bố cục file lệch so với `employee_excel.COLUMNS`.
+    sheet   – tên sheet đã đọc.
     """
 
     fields: set
     unknown: list
     issues: list
+    sheet: str = ""
 
 
 def _canon_choice(value, choices):
@@ -442,6 +445,10 @@ _SYNC_SKIP_FIELDS = {"code"}
 _MAX_RESIGNATION_ROWS = 150
 
 
+# Số người mới mà quá thì hỏi lại trước khi mở modal thêm người.
+_MAX_NEW_ROWS = 150
+
+
 def _sync_field_specs():
     """[(khóa trong bản ghi Excel, khóa trong dòng DB, nhãn)] — mọi cột đồng bộ
     được. Suy thẳng từ bố cục file nên thêm một cột vào `employee_excel.COLUMNS`
@@ -463,9 +470,9 @@ def _sync_resolver():
     """Hàm đổi (khóa trong bản ghi Excel, text) → (field DB, giá trị ghi xuống).
 
     Bốn cột danh mục lưu id nên phải tra bảng master; text không khớp danh mục
-    nào trả (None, None) → ô đó bị loại khỏi lượt đồng bộ. Khác Bulk Import
-    (một ô sai là chặn cả file): ở đây mỗi ô là một thay đổi độc lập trên người
-    đã có sẵn, bỏ riêng ô sai vẫn ghi đúng được các ô còn lại.
+    nào trả (None, None) → ô đó không được ghi. Khác Bulk Import (một ô sai là
+    chặn cả file): lúc đồng bộ mỗi ô là một thay đổi độc lập, bỏ riêng ô sai vẫn
+    ghi đúng được các ô còn lại.
 
     Ô TRỐNG là lệnh xóa hợp lệ (file có cột đó nhưng để trắng) → cột danh mục
     ghi NULL, tức bỏ liên kết, chứ không phải "không tra được".
@@ -486,48 +493,102 @@ def _sync_resolver():
     return resolve
 
 
+def _value_checker():
+    """Hàm kiểm tra (khóa trong bản ghi Excel, giá trị) → None nếu hợp lệ, hoặc
+    (tên cột Excel, lý do). Danh mục nạp một lần lúc dựng hàm.
+
+    Ba nhóm cột: `_MASTER_LOOKUPS` (lưu id của bảng danh mục) · `_CHOICE_FIELDS`
+    (hằng cứng trong code) · `_TEXT_LOOKUPS` (lưu text, khớp danh mục động; danh
+    mục rỗng thì bỏ qua, chặn vì một danh mục chưa có dòng nào là vô lý).
+    """
+    rules = {}     # khóa → (tên cột, hàm chuẩn hóa, tập hợp lệ, lý do)
+    for sentinel, _field, loader, match_col, _id_col, label in _MASTER_LOOKUPS:
+        rules[sentinel] = (label, _norm,
+                           {_norm(r[match_col]) for r in loader() if r[match_col]},
+                           "Not found in master data — add it there, "
+                           "or fix the spelling in Excel")
+    for field, label, choices in _CHOICE_FIELDS:
+        rules[field] = (label, str, set(choices),
+                        f"Must be one of: {', '.join(choices)}")
+    for field, label, loader in _TEXT_LOOKUPS:
+        values = loader()
+        if values:
+            rules[field] = (label, _norm, {_norm(v) for v in values},
+                            "Not in the list — add it in Master Data, "
+                            "or fix the spelling in Excel")
+
+    def check(field, value):
+        if field not in rules or not value:
+            return None
+        label, clean, allowed, reason = rules[field]
+        return None if clean(value) in allowed else (label, reason)
+
+    return check
+
+
+def _split_invalid(changes):
+    """(ô lệch ghi được, ô lệch có giá trị ngoài danh mục) — ô ngoài danh mục
+    được báo lại thay vì cho người dùng tick để ghi một giá trị sai."""
+    check = _value_checker()
+    good, bad = [], []
+    for change in changes:
+        (bad if check(change["field"], change["new"]) else good).append(change)
+    return good, bad
+
+
+def _to_record(resolve, rec):
+    """Bản ghi Excel → dict đúng cột bảng `employees` (đổi text danh mục sang id;
+    ô không tra được thì bỏ, tức để trống)."""
+    pairs = (resolve(k, v) for k, v in rec.items() if k != "_row")
+    return {field: value for field, value in pairs if field is not None}
+
+
+def _bullets(lines, limit=10):
+    """Danh sách gạch đầu dòng, quá `limit` thì ghi số còn lại."""
+    shown = [f"• {line}" for line in lines[:limit]]
+    if len(lines) > limit:
+        shown.append(f"… and {len(lines) - limit} more")
+    return "\n".join(shown)
+
+
 def _sample(values, limit=6):
     """Vài giá trị đầu để ghép vào dòng cảnh báo — dài quá thì cắt, thêm "…"."""
     shown = ", ".join(str(v) for v in values[:limit])
     return shown + (" …" if len(values) > limit else "")
 
 
-class _DuplicateCodesDialog(ModalDialog):
-    """Modal cảnh báo mã NV bị trùng khi import Excel (đã có sẵn trong DB).
+class _DuplicatesDialog(ModalDialog):
+    """Modal cảnh báo người trong file Excel đã có sẵn trong app (Bulk Import).
 
-    `dups` = list sqlite3.Row bảng `employees` (employee_id, code, full_name)
-    bị trùng. Hiện trong DataTable để có thể copy (chọn ô → Ctrl+C, hoặc chuột
-    phải → Copy — DataTable đã hỗ trợ sẵn). Trả về True (tiếp tục import, bỏ
-    qua các dòng trùng) / False (hủy import) qua .run().
+    `dups` = [{code, full_name, reason}] lấy từ file, kèm lý do bị coi là trùng.
+    Trả về True (nhập tiếp, bỏ qua các dòng trùng) / False (hủy) qua .run().
     """
 
     def __init__(self, parent, dups):
-        super().__init__(parent, "sm")
+        super().__init__(parent, "md")
         self._result = False
-        card, lay = self.build_shell(f"Duplicate employee codes · {len(dups)}")
+        card, lay = self.build_shell(f"Duplicate employees · {len(dups)}")
 
-        desc = QLabel("These employee codes already exist in the database. "
-                     "They will be skipped if you continue:")
+        desc = QLabel("These rows look like people who are already in the app, or "
+                      "who appear more than once in the file. They will be "
+                      "skipped if you continue:")
         desc.setObjectName("DialogMsg")
         desc.setWordWrap(True)
         lay.addWidget(desc)
 
-        rows = [{"code": d["code"] or "", "full_name": d["full_name"] or ""}
-                for d in dups]
         table = DataTable([
-            ("code", "Emp code", 140),
-            ("full_name", "Existing employee", 240),
-        ])
-        table.set_rows(rows)
+            ("code", "Emp code", 110),
+            ("full_name", "Name in Excel", 190),
+            ("reason", "Why it is a duplicate", 340),
+        ], stretch_key="reason")
+        table.set_rows(dups)
         table.setMinimumHeight(min(260, self.modal_h))
         lay.addWidget(table, 1)
         self.set_grow_region(table)
 
-        hint = QLabel("Select a cell and press Ctrl+C (or right-click → Copy) "
-                     "to copy the code.")
-        hint.setObjectName("Hint")
-        hint.setWordWrap(True)
-        lay.addWidget(hint)
+        widgets.hint(card, "Run Sync with Excel afterwards: it can link these rows "
+                           "to employees who have no employee code yet, and lets "
+                           "you decide on people who only look alike.")
 
         foot = QHBoxLayout()
         foot.addWidget(widgets.button(card, "Import the rest, skip duplicates",
@@ -598,14 +659,124 @@ class _InvalidValuesDialog(ModalDialog):
         self.exec()
 
 
+class _TickDialog(ModalDialog):
+    """Modal duyệt một danh sách bằng ô tick, nền chung cho *Link employees* và
+    *New employees*. Dòng nào có `checked` = True thì tick sẵn."""
+
+    def __init__(self, parent, title, message, columns, rows, ok_label, hints=(),
+                 stretch_key=None):
+        super().__init__(parent, "lg")
+        self._accepted = False
+        card, lay = self.build_shell(title)
+
+        desc = QLabel(message)
+        desc.setObjectName("DialogMsg")
+        desc.setWordWrap(True)
+        lay.addWidget(desc)
+
+        self.table = DataTable(columns, pk="_id", checkable=True,
+                               stretch_key=stretch_key)
+        self.table.set_rows(rows)
+        self.table.set_checked_ids(r["_id"] for r in rows if r["checked"])
+        self.table.setMinimumHeight(min(320, self.modal_h))
+        lay.addWidget(self.table, 1)
+        self.set_grow_region(self.table)
+
+        for text in hints:
+            widgets.hint(card, text)
+
+        foot = QHBoxLayout()
+        foot.addWidget(widgets.button(card, ok_label, variant="success",
+                                      icon="check", command=self._ok))
+        foot.addWidget(widgets.button(card, "Cancel", variant="neutral", icon="x",
+                                      command=self.reject))
+        foot.addStretch(1)
+        lay.addLayout(foot)
+
+    def _ok(self):
+        self._accepted = True
+        self.accept()
+
+    def run(self):
+        """Các dòng được tick, hoặc [] nếu người dùng hủy."""
+        self.exec()
+        return self.table.checked_rows() if self._accepted else []
+
+
+def _link_dialog(parent, links):
+    """Modal ghép dòng Excel với người trong app chưa có mã NV."""
+    return _TickDialog(
+        parent, f"Link employees · {len(links)}",
+        "These employee codes are not in the app yet, but each row matches one "
+        "employee who has no code. Ticked rows give that employee the code from "
+        "the file instead of adding a second record.",
+        [("code", "Code in Excel", 110), ("full_name", "Name in Excel", 180),
+         ("app_name", "Name in the app", 180), ("basis", "Matched by", 160)],
+        links, "Link ticked employees", stretch_key="basis",
+        # Mỗi gợi ý vừa một dòng: chữ xuống dòng thì bị bảng đè lên.
+        hints=["Matches by name and date of birth are not ticked: check they are "
+               "the same person first.",
+               "Rows left unticked are not linked, and not added as new employees."])
+
+
+def _new_employees_dialog(parent, new):
+    """Modal thêm những người có trong file mà app chưa có."""
+    rows = [{**e, "department": e["rec"].get(_DEPT_TEXT, ""),
+             "date_of_employment": e["rec"].get("date_of_employment", ""),
+             "termination_date": e["rec"].get("termination_date", "")}
+            for e in new]
+    hints = ["A value that is not in master data is left blank and listed at the "
+             "end; the employee is still added."]
+    alike = sum(1 for e in new if e["reason"])
+    if alike:
+        hints.append(f"⚠ {alike} unticked row(s) look like someone already in the "
+                     "app. Tick them only if they are different people.")
+    return _TickDialog(
+        parent, f"New employees in the Excel file · {len(new)}",
+        "These employees are in the Excel file but not in the app. Ticked rows "
+        "are added to the app.",
+        [("code", "Emp code", 85), ("full_name", "Full name", 150),
+         # Cảnh báo đứng cạnh tên: để ở cuối thì khuất khỏi khung nhìn.
+         *([("reason", "Check", 400)] if alike else []),
+         ("department", "Department", 100),
+         ("date_of_employment", "Date of employment", 140, "center"),
+         ("termination_date", "Termination date", 130, "center")],
+        rows, "Add ticked employees", hints=hints,
+        stretch_key=None if alike else "full_name")
+
+
+class _SyncSummaryDialog(ModalDialog):
+    """Hộp tổng kết lượt đồng bộ. Cuộn được: danh sách ô bị bỏ, người chưa ghép…
+    có thể dài hơn màn hình, hộp thông báo thường sẽ cắt mất."""
+
+    def __init__(self, parent, title, text):
+        super().__init__(parent, "sm")
+        card, lay = self.build_shell(title)
+        body = QTextEdit(card)
+        body.setReadOnly(True)
+        body.setPlainText(text)
+        body.setMinimumHeight(160)
+        lay.addWidget(body, 1)
+        self.set_grow_region(body)
+        foot = QHBoxLayout()
+        foot.addStretch(1)
+        foot.addWidget(widgets.button(card, "OK", variant="primary",
+                                      command=self.accept))
+        lay.addLayout(foot)
+
+    def run(self):
+        self.exec()
+
+
 class _SyncChangesDialog(ModalDialog):
     """Modal duyệt các ô LỆCH giữa file Excel và app trước khi ghi xuống DB.
 
     Mỗi dòng là MỘT Ô của một nhân viên (không phải cả người): cùng một người có
     thể đúng ở cột này mà sai ở cột kia, gộp cả người thành một dòng thì muốn
-    giữ lại một ô là phải bỏ luôn những ô khác. Mọi dòng tick sẵn — thường thì
+    giữ lại một ô là phải bỏ luôn những ô khác. Các dòng tick sẵn — thường thì
     file Excel là bản mới nhất — bỏ tick dòng nào thì ô đó giữ nguyên giá trị
-    đang có trong app.
+    đang có trong app. Trừ dòng có `keep`: ô xóa giá trị của người vừa ghép mã,
+    dữ liệu đó lấy từ đơn dự tuyển mà file chưa kịp có.
     """
 
     def __init__(self, parent, changes, notes=()):
@@ -627,7 +798,7 @@ class _SyncChangesDialog(ModalDialog):
             ("new_text", "In Excel", 190),
         ], pk="_id", checkable=True, stretch_key="new_text")
         self.table.set_rows(changes)
-        self.table.set_all_checked(True)
+        self.table.set_checked_ids(c["_id"] for c in changes if not c.get("keep"))
         self.table.setMinimumHeight(min(320, self.modal_h))
         lay.addWidget(self.table, 1)
         self.set_grow_region(self.table)
@@ -641,6 +812,10 @@ class _SyncChangesDialog(ModalDialog):
                       f'the file but the cell is empty, shown as '
                       f'"{employee_sync.EMPTY_TEXT}". Untick them if the app value '
                       "should stay.")
+        if any(c.get("keep") for c in changes):
+            widgets.hint(card, "Cells that would clear a value of a newly linked "
+                               "employee are not ticked, to keep the data from "
+                               "their application form.")
         for note in notes:
             widgets.hint(card, note)
 
@@ -1081,104 +1256,70 @@ class EmployeeDbTool(BaseTool):
                      + (" …" if len(head.unknown) > 10 else ""))
         if not dialogs.confirm(
                 self._root, "Confirm import",
-                f"Found {len(rows)} employees in the file.\n\nImport into the DB?{note}",
+                f'Found {len(rows)} employees in sheet "{head.sheet}".\n\n'
+                f"Import into the DB?{note}",
                 ok_label="Import"):
             return
 
-        # Mã NV (`code`) đã có sẵn trong DB → hỏi lại trước khi ghi trùng.
-        dup_rows = repo.find_employees_by_codes([r.get("code") for r in rows])
-        skip_codes = set()
-        if dup_rows:
-            if not _DuplicateCodesDialog(self._root, dup_rows).run():
-                return
-            skip_codes = {_norm(d["code"]) for d in dup_rows if d["code"]}
+        # Người đã có trong app (trùng mã, trùng CCCD, giống họ tên + ngày sinh)
+        # hoặc lặp lại trong file → hỏi lại, không bao giờ ghi thành dòng thứ hai.
+        fresh, dups = self._split_duplicates(rows)
+        if dups and not _DuplicatesDialog(self._root, dups).run():
+            return
 
-        # Tra 4 cột text sang id của bảng danh mục — đã validate ở trên nên
-        # chắc chắn khớp, không còn khả năng "not found" ở bước này nữa.
-        lookup_tables = {
-            sentinel: {_norm(r[match_col]): r[id_col] for r in loader() if r[match_col]}
-            for sentinel, _field, loader, match_col, id_col, _label in _MASTER_LOOKUPS
-        }
-
-        added = 0
-        skipped = 0
         # Giữ khóa ghi của DB dùng chung suốt lượt nhập: máy kia đang ghi thì
-        # báo NGAY, trước khi nhập dòng nào — không để lượt nhập dừng giữa chừng.
+        # báo NGAY, trước khi nhập dòng nào.
         try:
             with shared_db.session("a Bulk Import"):
-                for rec in rows:
-                    rec.pop("_row", None)
-                    if skip_codes and _norm(rec.get("code", "")) in skip_codes:
-                        skipped += 1
-                        continue
-                    for sentinel, field, _loader, _match_col, _id_col, _label in _MASTER_LOOKUPS:
-                        text = rec.pop(sentinel, "")
-                        if text:
-                            rec[field] = lookup_tables[sentinel][_norm(text)]
-                    repo.insert_employee(rec)
-                    added += 1
+                # Xét lại trên dữ liệu mới nhất: máy khác có thể vừa thêm người.
+                fresh, dups = self._split_duplicates(rows)
+                resolve = _sync_resolver()
+                repo.insert_employees([_to_record(resolve, r) for r in fresh])
         except repo.WriteBlockedError as exc:
             dialogs.warning(self._root, exc.title,
                             f"{exc}\n\nRun Bulk Import again when it's free.")
             return
+        added, skipped = len(fresh), len(dups)
 
         self._reload()
         msg = f"Imported {added} employees."
         if skipped:
-            msg += f"\n\nSkipped {skipped} duplicate employee code(s)."
+            msg += (f"\n\nSkipped {skipped} duplicate row(s). Run Sync with Excel "
+                    "to link them to employees who have no employee code yet.")
         dialogs.success(self._root, "Done", msg)
+
+    @staticmethod
+    def _split_duplicates(rows):
+        """(dòng nhập được, [{code, full_name, reason}] các dòng trùng) — cùng
+        quy tắc khớp với *Sync with Excel* (`employee_sync.match_unknown`)."""
+        fresh, reasons = [], {}
+        matches = employee_sync.match_unknown(rows, repo.list_all_employees())
+        for rec, match in matches:
+            if match.kind == employee_sync.NEW:
+                fresh.append(rec)
+            reasons[rec["_row"]] = match.reason
+        # Dòng không có trong `reasons` là dòng mang mã app đã có.
+        dups = [{"code": r.get("code", ""), "full_name": r.get("full_name", ""),
+                 "reason": reasons.get(r["_row"]) or "employee code already in the app"}
+                for r in rows if reasons.get(r["_row"], True)]
+        return fresh, dups
 
     @staticmethod
     def _validate_import_rows(rows):
         """Kiểm tra mọi cột có TẬP GIÁ TRỊ HỢP LỆ trước khi import — trả về
-        list[dict] {row, column, value, reason}, rỗng nếu mọi ô đều khớp.
-
-        Ba nhóm: `_MASTER_LOOKUPS` (lưu id của bảng danh mục) · `_CHOICE_FIELDS`
-        (hằng cứng trong code) · `_TEXT_LOOKUPS` (lưu text, khớp danh mục động).
-        Không sửa `rows`; caller tự tra lại lúc insert.
+        list[dict] {row, field, column, value, reason}, rỗng nếu mọi ô đều khớp.
+        Không sửa `rows`.
         """
+        check = _value_checker()
         issues = []
-
-        # 4 cột tra bảng danh mục (xem _MASTER_LOOKUPS).
-        for sentinel, _field, loader, match_col, _id_col, label in _MASTER_LOOKUPS:
-            table = {_norm(r[match_col]) for r in loader() if r[match_col]}
-            for rec in rows:
-                text = rec.get(sentinel)
-                if text and _norm(text) not in table:
-                    issues.append({
-                        "row": rec["_row"], "column": label, "value": text,
-                        "reason": "Not found in master data — add it there, "
-                                  "or fix the spelling in Excel",
-                    })
-
-        # Cột giá trị cố định (xem _CHOICE_FIELDS).
-        for field, label, choices in _CHOICE_FIELDS:
-            allowed = set(choices)
-            for rec in rows:
-                value = rec.get(field)
-                if value and value not in allowed:
-                    issues.append({
-                        "row": rec["_row"], "column": label, "value": value,
-                        "reason": f"Must be one of: {', '.join(choices)}",
-                    })
-
-        # Cột text phải khớp danh mục động (xem _TEXT_LOOKUPS). Danh mục rỗng
-        # (người dùng xóa sạch) thì BỎ QUA — chặn cả file vì một danh mục chưa
-        # có dòng nào là vô lý, cứ để import rồi khai danh mục sau.
-        for field, label, loader in _TEXT_LOOKUPS:
-            values = loader()
-            if not values:
-                continue
-            allowed = {_norm(v) for v in values}
-            for rec in rows:
-                value = rec.get(field)
-                if value and _norm(value) not in allowed:
-                    issues.append({
-                        "row": rec["_row"], "column": label, "value": value,
-                        "reason": "Not in the list — add it in Master Data, "
-                                  "or fix the spelling in Excel",
-                    })
-
+        for rec in rows:
+            for field, value in rec.items():
+                problem = check(field, value)
+                if problem:
+                    column, reason = problem
+                    issues.append({"row": rec["_row"], "field": field,
+                                   "column": column, "value": value,
+                                   "reason": reason})
         issues.sort(key=lambda i: (i["row"], i["column"]))
         return issues
 
@@ -1203,13 +1344,26 @@ class EmployeeDbTool(BaseTool):
         cả chục sheet và sheet "active" lúc lưu file thường không phải sheet dữ
         liệu; phía trên dòng tên cột còn vài dòng tiêu đề/logo (có thể bị ẨN).
         """
-        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        try:
+            wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        except PermissionError as exc:
+            raise RuntimeError(
+                "Windows didn't allow the app to read this file. It may be open "
+                "in Excel or locked by another program — close it there, then "
+                "try again.") from exc
+        try:
+            return EmployeeDbTool._read_workbook(wb)
+        finally:
+            wb.close()     # không đóng thì Windows giữ khóa file của HR
+
+    @staticmethod
+    def _read_workbook(wb):
+        """Phần đọc của `_read_excel` trên workbook đã mở (bên gọi tự đóng)."""
         ws, header_row = _pick_sheet(wb)
         header = next(
             ws.iter_rows(min_row=header_row, max_row=header_row, values_only=True), None)
         if not header:
-            wb.close()
-            return [], _HeaderInfo(set(), [], [])
+            return [], _HeaderInfo(set(), [], [], ws.title)
 
         col_key = {}       # chỉ số cột → field DB
         unknown = []       # tiêu đề không map được (để báo lại)
@@ -1242,7 +1396,7 @@ class EmployeeDbTool(BaseTool):
         # Bố cục file có còn khớp với `employee_excel.COLUMNS` không — Copy row
         # dán theo VỊ TRÍ nên lệch một cột là hỏng mà không lộ ra ở đâu cả.
         info = _HeaderInfo(present, unknown,
-                           employee_excel.layout_mismatches(header))
+                           employee_excel.layout_mismatches(header), ws.title)
 
         # {field: {giá trị chuẩn hóa → cách viết chuẩn}} — nạp MỘT LẦN cho cả
         # file (mỗi danh mục là một câu truy vấn, không lặp theo từng dòng).
@@ -1296,15 +1450,15 @@ class EmployeeDbTool(BaseTool):
             # Bỏ dòng rỗng hoàn toàn (không có định danh nào).
             if any(rec.get(k) for k in ("full_name", "code", "global_code", "email")):
                 rows.append(rec)
-        wb.close()
         return rows, info
 
     # ------------------------------------------ đồng bộ với file Excel của HR
     # File "Personnel Data" là NGUỒN SỰ THẬT của HR, nhưng app còn nhận dữ liệu
     # từ đơn dự tuyển nên hai bên trôi khỏi nhau. Nút này đối chiếu lại theo mã
-    # NV rồi hỏi người dùng ở hai bước: (1) các ô lệch → ghi đè bằng giá trị
-    # trong file, (2) người đang làm việc mà file không còn nhắc tới → điền ngày
-    # nghỉ việc. KHÔNG có gì được ghi xuống DB trước khi qua hai modal đó.
+    # NV rồi hỏi người dùng ở bốn bước: (1) mã mới khớp với người chưa có mã →
+    # ghép, (2) người mới → thêm, (3) các ô lệch → ghi đè bằng giá trị trong
+    # file, (4) người đang làm việc mà file không còn nhắc tới → điền ngày nghỉ
+    # việc. KHÔNG có gì được ghi xuống DB trước khi qua modal của bước đó.
     def _sync_excel(self):
         if not _OPENPYXL_OK:
             dialogs.error(self._root, "Missing library",
@@ -1327,6 +1481,7 @@ class EmployeeDbTool(BaseTool):
         def job(ctx):
             ctx.status(f"Reading {os.path.basename(path)}…")
             excel_rows, head = self._read_excel(path)
+            ctx.log(f'Sheet: "{head.sheet}"')
             ctx.log(f"Read {len(excel_rows)} data row(s) · {len(head.fields)} "
                     "known column(s) in the file.")
             if ctx.cancelled:
@@ -1336,21 +1491,19 @@ class EmployeeDbTool(BaseTool):
             plan = employee_sync.build_changes(
                 excel_rows, db_rows, _sync_field_specs(),
                 present_fields=head.fields)
-            # Ô của cột danh mục mà text không tra ra id thì không ghi được —
-            # tách ra để báo lại thay vì cho người dùng tick một thứ vô hiệu.
-            resolve = _sync_resolver()
-            changes, unresolved = [], []
-            for change in plan["changes"]:
-                field, _value = resolve(change["field"], change["new"])
-                (unresolved if field is None else changes).append(change)
+            changes, unresolved = _split_invalid(plan["changes"])
             missing, no_code = employee_sync.missing_from_excel(db_rows, excel_rows)
+            plan.update(employee_sync.classify_new_rows(excel_rows, db_rows))
             plan.update(changes=changes, unresolved=unresolved, missing=missing,
                         no_code=no_code, rows=len(excel_rows),
                         unknown=head.unknown, layout=head.issues,
+                        present=head.fields, sheet=head.sheet,
                         clears=sum(1 for c in changes if c["clears"]))
             ctx.log(f"{len(changes)} difference(s), {plan['clears']} of them "
                     f"clearing a value · {len(missing)} employee(s) missing "
                     "from the file.")
+            ctx.log(f"{len(plan['links'])} employee(s) to link · "
+                    f"{len(plan['new'])} new employee(s).")
             return plan
 
         def on_finish(dlg, plan):
@@ -1364,71 +1517,200 @@ class EmployeeDbTool(BaseTool):
                        subtitle=os.path.basename(path)).start(job, on_finish)
 
     def _show_sync_result(self, plan):
-        """Hai modal duyệt nối tiếp nhau, rồi báo lại đã ghi những gì.
+        """Bốn modal duyệt nối tiếp nhau (ghép → người mới → ô lệch → vắng mặt),
+        rồi báo lại đã ghi những gì.
 
-        Hủy modal thứ nhất KHÔNG bỏ luôn modal thứ hai: "không ghi đè mấy ô này"
-        và "ai đã nghỉ việc" là hai quyết định rời nhau.
+        Hủy một modal KHÔNG bỏ các modal sau: mỗi modal là một quyết định rời
+        nhau. Khóa ghi chỉ giữ lúc GHI (`_sync_write`), không giữ suốt lúc người
+        dùng ngồi duyệt — duyệt bao lâu tùy ý cũng không chặn máy kia.
         """
         if not plan["rows"]:
             dialogs.error(self._root, "Empty file",
-                          "No data rows were found in the Excel file.")
+                          "No data rows were found in the Excel file "
+                          f"(sheet \"{plan['sheet']}\").")
             return
         if not plan["matched"] and not plan["new_codes"]:
             dialogs.error(
                 self._root, "No employee codes found",
-                "Not a single row in the file has an employee code, so nothing "
-                "can be matched. Check that this is the Personnel Data file and "
-                'that its "EC" column is still there.')
+                f"Not a single row in sheet \"{plan['sheet']}\" has an employee "
+                "code, so nothing can be matched. Check that this is the Personnel "
+                'Data file and that its "EC" column is still there.')
             return
 
-        # Các dòng cảnh báo đi kèm modal duyệt; modal đó không hiện (không ô nào
-        # lệch) thì dồn xuống hộp tổng kết — nếu không, những gì lượt đồng bộ bỏ
-        # qua sẽ chẳng bao giờ được nói ra.
-        notes = self._sync_notes(plan)
-        updated = resigned = 0
-        # Khóa ghi chỉ giữ lúc GHI, không giữ suốt lúc người dùng ngồi duyệt
-        # modal — duyệt bao lâu tùy ý cũng không chặn máy kia.
-        if plan["changes"]:
-            picked = _SyncChangesDialog(self._root, plan["changes"], notes).run()
-            notes = []
-            if picked:
-                try:
-                    with shared_db.session("Sync with Excel"):
-                        updated = employee_sync.apply_changes(
-                            picked, resolve=_sync_resolver())
-                except repo.WriteBlockedError as exc:
-                    dialogs.warning(self._root, exc.title,
-                                    f"{exc}\n\nRun Sync with Excel again to apply "
-                                    "these changes.")
-                    return
-        elif not plan["missing"]:
-            dialogs.success(self._root, "Already in sync", "\n\n".join(
-                ["Every employee in the file matches the app — nothing to update.",
-                 *notes]))
+        done = [f"Sheet read: \"{plan['sheet']}\""]    # những gì đã ghi
+        todo = []                                      # những gì còn phải để ý
+        if not (plan["links"] or plan["new"] or plan["changes"] or plan["missing"]):
+            lines = done + self._sync_notes(plan) + self._people_notes(plan)
+            _SyncSummaryDialog(self._root, "Already in sync", "\n\n".join(
+                ["Nothing to update: every employee the app could match agrees "
+                 "with the file.", *lines])).run()
             return
 
-        if plan["missing"] and self._confirm_resignation_list(plan["missing"]):
-            dlg = _ResignationsDialog(self._root, plan["missing"], plan["no_code"])
-            if dlg.run():
-                try:
-                    with shared_db.session("Sync with Excel"):
-                        resigned = employee_sync.apply_resignations(dlg.entries())
-                except repo.WriteBlockedError as exc:
-                    self._reload()
-                    dialogs.warning(self._root, exc.title,
-                                    f"{exc}\n\nThe resignations were not saved — run "
-                                    "Sync with Excel again to record them.")
-                    return
+        ok = (self._sync_links(plan, done, todo)
+              and self._sync_new(plan, done, todo))
+        if ok:
+            # Các dòng cảnh báo đi kèm modal ô lệch; modal đó không hiện thì dồn
+            # xuống hộp tổng kết, nếu không sẽ chẳng bao giờ được nói ra.
+            notes = self._sync_notes(plan)
+            if plan["changes"]:
+                ok = self._sync_changes(plan, notes, done)
+            else:
+                todo += notes
+        if ok:
+            ok = self._sync_missing(plan, done)
 
         self._reload()
-        lines = []
+        if len(done) == 1:
+            done.append("Nothing was written.")
+        if not ok:
+            todo.append("⚠ The sync stopped early because the database couldn't be "
+                        "written. Run Sync with Excel again to finish.")
+        _SyncSummaryDialog(self._root, "Sync finished" if ok else "Sync stopped",
+                           "\n\n".join(done + todo + self._people_notes(plan))).run()
+
+    def _sync_write(self, write):
+        """Chạy `write()` trong lúc giữ khóa ghi → (ghi được không, kết quả)."""
+        try:
+            with shared_db.session("Sync with Excel"):
+                return True, write()
+        except repo.WriteBlockedError as exc:
+            dialogs.warning(self._root, exc.title,
+                            f"{exc}\n\nThis step was not saved — run Sync with "
+                            "Excel again to finish.")
+            return False, None
+
+    def _sync_links(self, plan, done, todo):
+        """Bước 1: ghép mã NV cho người chưa có mã. False nếu không ghi được."""
+        links = plan["links"]
+        if not links:
+            return True
+        picked = _link_dialog(self._root, links).run()
+        linked = []
+        if picked:
+            ok, linked = self._sync_write(lambda: employee_sync.apply_links(picked))
+            if not ok:
+                return False
+        ids = {e["employee_id"] for e in linked}
+        if linked:
+            done.append(f"Linked {len(linked)} employee(s) to their employee code.")
+            # Người vừa ghép giờ so được theo mã → ô lệch của họ vào modal duyệt.
+            extra = employee_sync.build_changes(
+                [e["rec"] for e in linked], repo.list_all_employees(),
+                _sync_field_specs(), present_fields=plan["present"])["changes"]
+            good, bad = _split_invalid(extra)
+            plan["changes"] = [
+                {**c, "_id": n} for n, c in enumerate(
+                    plan["changes"] + [{**c, "keep": c["clears"]} for c in good],
+                    start=1)]
+            plan["unresolved"] = plan["unresolved"] + bad
+            plan["no_code"] = [r for r in plan["no_code"]
+                               if r["employee_id"] not in ids]
+        left = [e for e in links if e["employee_id"] not in ids]
+        if left:
+            todo.append(f"⚠ {len(left)} employee(s) not linked — nothing was written "
+                        "for them:\n" + _bullets(
+                            [f"{e['code']} · {e['full_name']} ↔ {e['app_name']} "
+                             f"({e['basis']})" for e in left], limit=len(left)))
+        return True
+
+    def _sync_new(self, plan, done, todo):
+        """Bước 2: thêm người mới. False nếu không ghi được."""
+        new = plan["new"]
+        if not new:
+            return True
+        picked = []
+        if self._confirm_new_list(new):
+            picked = _new_employees_dialog(self._root, new).run()
+        added = []
+        if picked:
+            # Ô có giá trị ngoài danh mục: để trống ô đó, vẫn thêm người.
+            issues = self._validate_import_rows([e["rec"] for e in picked])
+            bad = {(i["row"], i["field"]) for i in issues}
+            resolve = _sync_resolver()
+
+            def to_record(rec):
+                return _to_record(resolve, {
+                    k: v for k, v in rec.items() if (rec["_row"], k) not in bad})
+
+            ok, added = self._sync_write(
+                lambda: employee_sync.add_new_rows(picked, to_record))
+            if not ok:
+                return False
+            by_row = {e["rec"]["_row"]: e for e in added}
+            if added:
+                done.append(f"Added {len(added)} new employee(s).")
+            blank = [f"{by_row[i['row']]['code']} · {by_row[i['row']]['full_name']} — "
+                     f"{i['column']}: \"{i['value']}\""
+                     for i in issues if i["row"] in by_row]
+            if blank:
+                todo.append(
+                    f"⚠ {len(blank)} cell(s) of the new employees were left blank: "
+                    "the value is not in master data or the allowed list.\n"
+                    + _bullets(blank, limit=len(blank)))
+            raced = len(picked) - len(added)
+            if raced:
+                todo.append(f"⚠ {raced} employee(s) were not added because someone "
+                            "matching them was saved in the meantime. Run Sync with "
+                            "Excel again to check them.")
+        skipped = len(new) - len(picked)
+        if skipped:
+            todo.append(f"{skipped} new employee(s) in the file were not added "
+                        "(not ticked, or cancelled).")
+        return True
+
+    def _sync_changes(self, plan, notes, done):
+        """Bước 3: các ô lệch. False nếu không ghi được."""
+        picked = _SyncChangesDialog(self._root, plan["changes"], notes).run()
+        if not picked:
+            return True
+        ok, updated = self._sync_write(
+            lambda: employee_sync.apply_changes(picked, resolve=_sync_resolver()))
         if updated:
-            lines.append(f"Updated {updated} employee(s) from the Excel file.")
+            done.append(f"Updated {updated} employee(s) from the Excel file.")
+        return ok
+
+    def _sync_missing(self, plan, done):
+        """Bước 4: người vắng mặt trong file. False nếu không ghi được."""
+        if not plan["missing"] or not self._confirm_resignation_list(plan["missing"]):
+            return True
+        dlg = _ResignationsDialog(self._root, plan["missing"], len(plan["no_code"]))
+        if not dlg.run():
+            return True
+        ok, resigned = self._sync_write(
+            lambda: employee_sync.apply_resignations(dlg.entries()))
         if resigned:
-            lines.append(f"Marked {resigned} employee(s) as resigned.")
-        if not lines:
-            lines.append("Nothing was written — you didn't confirm any change.")
-        dialogs.success(self._root, "Sync finished", "\n\n".join(lines + notes))
+            done.append(f"Marked {resigned} employee(s) as resigned.")
+        return ok
+
+    @staticmethod
+    def _people_notes(plan):
+        """Ghi chú về NGƯỜI cần HR kiểm tra bằng tay — chỉ hiện ở hộp tổng kết:
+        người không ghép cũng không thêm được, và người đang làm chưa có mã,
+        chưa có trong file."""
+        notes = []
+        blocked, rows = plan["blocked"], plan["not_in_file"]
+        if blocked:
+            notes.append(
+                f"⚠ {len(blocked)} employee(s) in the file were not linked and not "
+                "added — check them by hand:\n" + _bullets(
+                    [f"{e['code']} · {e['full_name']} — {e['reason']}"
+                     for e in blocked], limit=len(blocked)))
+        if rows:
+            notes.append(f"⚠ {len(rows)} working employee(s) have no employee code and are "
+                "not in the file yet — add them to the Personnel Data file "
+                "(right-click → Copy row):\n"
+                + _bullets([_row_value(r, "full_name") or "—" for r in rows]))
+        return notes
+
+    def _confirm_new_list(self, new):
+        """Hỏi lại khi số người mới nhiều bất thường: thường là chọn nhầm file."""
+        if len(new) <= _MAX_NEW_ROWS:
+            return True
+        return dialogs.confirm(
+            self._root, "Unusually many new employees",
+            f"{len(new)} employees in this Excel file are not in the app. That "
+            "can mean another file was picked by mistake.\n\nOpen the list "
+            "anyway?", ok_label="Open the list")
 
     def _confirm_resignation_list(self, missing):
         """Hỏi lại khi danh sách "vắng mặt trong file" dài bất thường.
@@ -1458,19 +1740,14 @@ class EmployeeDbTool(BaseTool):
                 "expects — " + "; ".join(plan["layout"]) + ". Syncing is safe "
                 "(it matches by column name), but Copy row pastes by position "
                 "and would be off. Fix app/core/employee_excel.py.")
-        if plan["new_codes"]:
-            notes.append(
-                f"⚠ {len(plan['new_codes'])} employee code(s) in the file are not "
-                f"in the app yet ({_sample(plan['new_codes'])}). Sync only updates "
-                "people it already knows — add them with Bulk Import (⋮ menu), "
-                "which skips codes that already exist.")
         if plan["unresolved"]:
             samples = _sample([f"{c['label']} \"{c['new']}\""
                                for c in plan["unresolved"]], limit=4)
             notes.append(
                 f"⚠ {len(plan['unresolved'])} cell(s) were left out because their "
-                f"value is not in master data ({samples}). Add the value in "
-                "Master Data, or fix the spelling in Excel, then sync again.")
+                f"value is not in master data or the allowed list ({samples}). "
+                "Add the value in Master Data, or fix the spelling in Excel, then "
+                "sync again.")
         if plan["duplicate_codes"]:
             notes.append(
                 f"⚠ The file has {len(plan['duplicate_codes'])} repeated employee "
@@ -1578,9 +1855,12 @@ class EmployeeDbTool(BaseTool):
             if saved:
                 added += 1
         self._reload()
-        dialogs.success(self._root, "Done",
-                        f"Added {added} of {len(results)} employees "
-                        "from the application forms.")
+        msg = (f"Added {added} of {len(results)} employees "
+               "from the application forms.")
+        if added:
+            msg += ("\n\nNext, add them to the Personnel Data file: right-click the "
+                    "new employee → Copy row, then paste into an empty row in Excel.")
+        dialogs.success(self._root, "Done", msg)
 
     def _save_from_form(self, data):
         """Ghi 1 nhân viên đọc từ đơn dự tuyển; cảnh báo nếu đã có người trùng.

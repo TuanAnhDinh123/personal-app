@@ -20,7 +20,7 @@ Chọn được nhiều đơn một lượt.
 ## 3. Output
 
 - Mỗi đơn một form *Review employee n/N · tên file*, điền sẵn.
-- Bấm *Save* → một dòng mới trong bảng nhân viên.
+- Bấm *Save* → một dòng mới trong bảng nhân viên. Hộp *Done* nhắc dùng chuột phải → *Copy row* để dán người mới vào file *Personnel Data*; khi file có mã NV, [*Sync with Excel*](employee_excel_sync.md) ghép mã vào dòng này.
 
 ## 4. Các bước
 

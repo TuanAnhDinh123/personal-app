@@ -12,8 +12,8 @@ File *Personnel Data* là nguồn sự thật về nhân sự. App giữ một b
 
 | Đường vào | Dùng khi |
 |---|---|
-| ⋮ → *Bulk Import* | Nhập cả file *Personnel Data* (lần đầu, hoặc thêm người mới) |
-| [*Sync with Excel*](employee_excel_sync.md) | Đối chiếu và cập nhật theo file HC |
+| ⋮ → *Bulk Import* | Nhập cả file *Personnel Data* lần đầu |
+| [*Sync with Excel*](employee_excel_sync.md) | Đối chiếu, cập nhật và thêm người mới theo file HC |
 | [*Import application form*](application_form.md) | Thêm nhân viên mới từ đơn dự tuyển |
 | ⋮ → *Add* | Thêm tay một người |
 
@@ -28,7 +28,7 @@ File *Personnel Data* là nguồn sự thật về nhân sự. App giữ một b
 **Bulk Import:**
 1. ⋮ → *Bulk Import* → chọn file.
 2. App kiểm tra toàn bộ giá trị; có ô sai thì liệt kê và dừng.
-3. Xác nhận số người sẽ nhập. Mã NV đã có thì chọn *Import the rest, skip duplicates* hoặc hủy.
+3. Xác nhận tên sheet và số người sẽ nhập. Có người trùng thì xem lý do rồi chọn *Import the rest, skip duplicates* hoặc hủy.
 
 **Chọn cột hiển thị:** modal *Columns*, cột chia theo nhóm (*Identity, Personal info, Organization…*); lựa chọn được ghi nhớ.
 
@@ -37,7 +37,7 @@ File *Personnel Data* là nguồn sự thật về nhân sự. App giữ một b
 - **Bảng chỉ đọc:** không có form sửa, double-click không mở gì. Muốn sửa thì sửa file Excel rồi *Sync with Excel*; sửa trong app thì lượt đồng bộ sau sẽ đòi ghi đè lại.
 - **Trạng thái làm việc** suy ra từ *Termination date*: có ngày = đã nghỉ.
 - **Nhập theo tên cột, không theo thứ tự cột:** đổi chỗ cột hay thêm cột lạ không làm hỏng việc nhập. Tên cột được so sau khi bỏ khác biệt hoa/thường và khoảng trắng.
-- **Chọn sheet:** sheet có tên chứa *Personnel Data*. Nhiều sheet khớp thì ưu tiên sheet đang hiện hơn sheet ẩn, rồi tên không có chữ *backup*, rồi mới theo thứ tự trong file.
+- **Chọn sheet:** chỉ xét sheet đang hiện, ưu tiên tên chứa *Personnel Data* (tên không có chữ *backup* trước), không có thì lấy sheet nhiều cột nhận diện được nhất. Không sheet hiện nào phù hợp mới xét sheet ẩn. Tên sheet đã đọc hiện ở hộp xác nhận.
 - **Chỉ đọc bảng chính:** khối tiêu đề liền nhau, dừng ở ô tiêu đề trống đầu tiên. Cột phụ rời bên phải (vd *ID no.* giữ số CCCD cũ) bị bỏ qua, app báo tên kèm chữ cái cột.
 - **Giá trị phải khớp danh mục** (so không phân biệt hoa/thường, lưu theo cách viết của danh mục):
 
@@ -68,7 +68,7 @@ File *Personnel Data* là nguồn sự thật về nhân sự. App giữ một b
 | Tình huống | Xử lý |
 |---|---|
 | Ô không khớp danh mục / danh sách cố định | Chặn cả lượt nhập, liệt kê từng ô kèm số dòng Excel |
-| Mã NV đã tồn tại | Hỏi: bỏ qua các mã trùng và nhập phần còn lại, hoặc hủy |
+| Người trùng: mã NV đã có, khớp CCCD hoặc họ tên + ngày sinh với người trong app ([quy tắc](employee_excel_sync.md#5-quy-tắc-nghiệp-vụ)), hoặc lặp lại trong file | Nêu lý do từng người và hỏi: bỏ qua họ và nhập phần còn lại, hoặc hủy. Chạy *Sync with Excel* để ghép họ |
 | Form mở với giá trị nằm ngoài danh mục | Giữ nguyên giá trị, cảnh báo dưới ô cho tới khi chọn mục khác |
 | Cột lạ, hoặc cột nằm ngoài bảng chính | Bỏ qua, báo tên cột |
 | File cũ còn cột *Country (address)* | Vẫn nhập vào DB, nhưng app không hiện cột này |

@@ -21,7 +21,7 @@ Những chỗ dễ làm sai khi sửa code, kèm lý do. Đọc mục liên quan
 - *Copy row* là chỗ duy nhất bám **vị trí** cột; mọi lần đọc file đều so tiêu đề với `COLUMNS` (`layout_mismatches`) và cảnh báo kèm chữ cái cột.
 - Công thức của *Copy row* viết `{Tiêu đề cột}`, `copy_layout()` đổi thành `INDEX($L:$L,ROW())` với chữ cái suy từ `COLUMNS`. Không dùng `[@Cột]`: sheet của HR là vùng ô thường, không phải Excel Table.
 - `header_block()` cắt bảng chính (khối tiêu đề liền nhau đầu tiên). Bên phải còn cột phụ **trùng tên** cột chính (CI–CK giữ CCCD cũ), đọc cả thì giá trị cũ ghi đè giá trị mới.
-- `_pick_sheet()` không lấy ngay sheet khớp tên đầu tiên: file có bản *backup* ẩn đứng trước sheet đang dùng.
+- `_pick_sheet()` xét hết sheet đang hiện rồi mới tới sheet ẩn: file có bản *backup* ẩn đứng trước sheet đang dùng.
 - Cột trùng tên (*Issued date*) trong bảng chính: lần xuất hiện thứ n lấy field thứ n.
 - Cột cũ đã bỏ (vd *Country (address)*) vẫn khai với `in_layout=False` để file cũ còn nhập được.
 - Cột chỉ app có (ID, CC group, Status…) khai ở `APP_COLUMNS`, chèn bằng mốc `after`.

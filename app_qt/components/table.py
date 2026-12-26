@@ -469,6 +469,13 @@ class DataTable(QTableView):
         self._model.set_all_checked(bool(value))
         self._refresh_header_check()
 
+    def set_checked_ids(self, ids):
+        """Tick đúng các dòng có pk trong `ids`, bỏ tick mọi dòng khác."""
+        self._model.set_all_checked(False)
+        self._model.checked = set(ids)
+        self.viewport().update()
+        self._refresh_header_check()
+
     def _on_cell_clicked(self, index):
         if index.column() == self._check_col:
             self._model.toggle_row(index.row())
